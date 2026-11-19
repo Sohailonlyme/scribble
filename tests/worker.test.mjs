@@ -1,0 +1,16 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFile} from 'node:fs/promises';
+import worker from '../worker/index.mjs';
+async function setup(){const sql=new DatabaseSync(':memory:');sql.exec(await readFile(new URL('../drizzle/0000_rooms.sql',import.meta.url),'utf8'));const DB={prepare(query){let params=[];return {bind(...values){params=values;return this;},async first(){return sql.prepare(query).get(...params)||null;},async run(){const result=sql.prepare(query).run(...params);return {meta:{changes:Number(result.changes)}};}};}};const call=async(path,b)=>{const response=await worker.fetch(new Request('https://game.example'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),{DB},{waitUntil(p){p.catch(()=>{});}});return {status:response.status,...await response.json()};};const state=async(p)=>{const response=await worker.fetch(new Request('https://game.example/api/state?'+new URLSearchParams(p)),{DB});return response.json();};return {sql,DB,call,state};}
+test('D1 Worker: persisted game, concurrency, recipient-only voice signaling and secret words',async()=>{const {sql,call,state}=await setup();try{
+ const a=await call('/api/join',{private:true,name:'A'}),b=await call('/api/join',{room:a.roomId,name:'B'}),c=await call('/api/join',{room:a.roomId,name:'C'});const act=(p,type,extra={})=>call('/api/action',{...p,type,...extra});
+ assert.equal((await act(a,'signal',{targetId:b.playerId,description:{type:'offer',sdp:'private'}})).status,400);
+ await Promise.all([act(a,'voice',{enabled:true}),act(b,'voice',{enabled:true})]);await act(a,'signal',{targetId:b.playerId,description:{type:'offer',sdp:'private'}});
+ assert.equal((await state(b)).signals[0].description.sdp,'private');assert.equal((await state(c)).signals.length,0);assert.equal((await state(a)).signals.length,0);await act(b,'voice',{enabled:false});assert.equal((await state(b)).signals.length,0);
+ await act(a,'start');let s=await state(a);await act(a,'choose',{word:s.choices[0]});s=await state(a);assert.equal((await state(b)).word,'');assert.ok(s.word);
+ await Promise.all([act(a,'draw',{stroke:{id:'one',points:[{x:1,y:1}],color:'#000000'}}),act(b,'chat',{text:'hello'}),act(c,'chat',{text:'world'})]);s=await state(b);assert.equal(s.strokes.length,1);assert.ok(s.messages.some(m=>m.text==='B: hello'));assert.ok(s.messages.some(m=>m.text==='C: world'));
+ await act(b,'chat',{text:s.word});const row=sql.prepare('SELECT data FROM rooms WHERE id=?').get(a.roomId);assert.ok(row.data.includes('hello'));await act(a,'leave');assert.equal((await state(b)).hostId,b.playerId);
+ }finally{sql.close();}});
+test('D1 Worker advances timers from persisted time and keeps authentication',async()=>{const {sql,call,state}=await setup();try{const a=await call('/api/join',{private:true});await call('/api/action',{...a,type:'start'});const row=sql.prepare('SELECT data FROM rooms WHERE id=?').get(a.roomId);const room=JSON.parse(row.data);room.clockAt-=16000;sql.prepare('UPDATE rooms SET data=? WHERE id=?').run(JSON.stringify(room),a.roomId);assert.equal((await state(a)).phase,'drawing');assert.equal((await state({...a,token:'wrong'})).status,403);}finally{sql.close();}});
