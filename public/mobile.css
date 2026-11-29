@@ -1,0 +1,33 @@
+#game-canvas canvas{transform-origin:0 0}
+.canvas-zoom-controls{display:none;position:absolute;left:6px;bottom:6px;z-index:8;gap:2px;filter:drop-shadow(0 1px 2px #0004)}
+.canvas-zoom-controls button{min-width:32px;height:32px;padding:0 6px;background:#fff;color:#18244b;font:700 13px Nunito,sans-serif;touch-action:manipulation}
+.canvas-zoom-controls button:disabled{opacity:.65}
+@media(pointer:coarse),(max-width:700px){.canvas-zoom-controls{display:flex}#game-canvas:has(.overlay.show) .canvas-zoom-controls{display:none}}
+/* Keep the board and guess field together inside the keyboard-visible viewport. */
+html.mobile-keyboard-open,html.mobile-keyboard-open body.in-game{height:100%;overflow:hidden;overscroll-behavior:none}
+html.mobile-keyboard-open #game{position:fixed;top:var(--visible-game-top,0px);left:0;margin:0;width:100%;height:var(--visible-game-height,100dvh);padding:0 0 env(safe-area-inset-bottom);overflow:hidden}
+html.mobile-keyboard-open #game-wrapper{width:100%;height:100%;min-height:0;gap:2px;font-size:12px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:38px var(--keyboard-canvas-height) 38px minmax(40px,1fr) 42px;grid-template-areas:'bar bar' 'canvas canvas' 'tools tools' 'players chat' 'input input'}
+html.mobile-keyboard-open #game-wrapper.toolbar-hidden{grid-template-rows:38px var(--keyboard-canvas-height) minmax(40px,1fr) 42px;grid-template-areas:'bar bar' 'canvas canvas' 'players chat' 'input input'}
+html.mobile-keyboard-open #game-logo,html.mobile-keyboard-open #game-players-footer{display:none}
+html.mobile-keyboard-open #game-bar{height:38px}
+html.mobile-keyboard-open #game-canvas{height:var(--keyboard-canvas-height);width:min(100%,calc(var(--keyboard-canvas-height) * 4 / 3));aspect-ratio:4/3;justify-self:center}
+html.mobile-keyboard-open #game-canvas canvas{width:100%;height:100%}
+html.mobile-keyboard-open #game-word{margin:0 90px}
+html.mobile-keyboard-open #game-word .description{font-size:10px}
+html.mobile-keyboard-open #game-word .word{font-size:16px}
+html.mobile-keyboard-open #game-settings{height:38px;width:38px}
+html.mobile-keyboard-open #game-settings>.icon{width:34px;height:34px}
+html.mobile-keyboard-open #game-round{font-size:9px;left:0;bottom:0;top:auto}
+html.mobile-keyboard-open #game-clock{width:28px;height:28px;top:0;left:6px;font-size:10px;line-height:28px;padding-top:0}
+html.mobile-keyboard-open #game-players,html.mobile-keyboard-open #game-chat{min-height:0;overflow:auto;width:100%}
+html.mobile-keyboard-open #game-chat .ad-2,html.mobile-keyboard-open #game-chat .chat-form{display:none}
+html.mobile-keyboard-open #game-chat-input-mobile{display:block;grid-area:input}
+html.mobile-keyboard-open #game-chat-input-mobile input{height:40px;font-size:16px;text-align:center}
+html.mobile-keyboard-open #game-toolbar{height:38px;gap:2px;grid-template-columns:38px 38px 1fr auto;grid-template-rows:38px;grid-template-areas:'preview sizes tools actions'}
+html.mobile-keyboard-open #game-toolbar .tool,html.mobile-keyboard-open #game-toolbar .size-preview,html.mobile-keyboard-open #game-toolbar .size{width:38px;height:38px}
+html.mobile-keyboard-open #game-toolbar .color-preview{display:none}
+html.mobile-keyboard-open #game-toolbar .color-preview-mobile{display:block}
+html.mobile-keyboard-open #game-toolbar .colors:not(.open){display:none}
+html.mobile-keyboard-open #game-keyboard{display:none!important}
+html.mobile-keyboard-open .voice-controls{right:42px;font-size:11px}
+html.mobile-keyboard-open .voice-controls>button{min-width:34px;padding:2px 5px}

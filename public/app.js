@@ -1,3 +1,4 @@
+import './mobile.js';
 import {createRoomVoice} from './voice.js';
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -22,11 +23,45 @@ function sound(name) {
   clip.play().catch(() => {});
 }
 function toast(text){let el=$('#toast');if(!el){el=document.createElement('div');el.id='toast';el.setAttribute('role','status');document.body.append(el)}el.textContent=text;el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),3500)}
-async function api(path,data){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed');return result}
+async function api(path,data){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error||'Request failed'),{status:response.status});return result}
 async function action(type,data={}){if(!session)return;try{return await api('/api/action',{...session,type,...data})}catch(e){toast(e.message)}}
 async function join(isPrivate=false){const name=$('.input-name').value.trim()||'Player';store.set('name',name);store.set('language',$('.container-name-lang select').value);$('#load').style.display='block';try{session=await api('/api/join',{name,avatar,private:isPrivate,room:isPrivate?undefined:new URLSearchParams(location.search).get('room'),language:+$('.container-name-lang select').value,clientId:store.get('clientId',null)||(()=>{const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');store.set('clientId',id);return id})()});sessionStorage.setItem('skribblSession',JSON.stringify(session));connect();}catch(e){toast(e.message)}finally{$('#load').style.display='none'}}
-function connect(){stream?.close();$('#home').style.display='none';$('#game').style.display='flex';document.body.classList.add('in-game');keyboard();history.replaceState(null,'',`?room=${session.roomId}`);stream=new EventSource(`/api/events?room=${encodeURIComponent(session.roomId)}&player=${encodeURIComponent(session.playerId)}&token=${encodeURIComponent(session.token)}`);stream.addEventListener('state',e=>update(JSON.parse(e.data)));stream.addEventListener('feedback',e=>toast(JSON.parse(e.data).text));stream.addEventListener('removed',e=>{leave(false);toast('You have left the room.')});stream.onerror=()=>{if(session)toast('Connection interrupted. Reconnecting…')};}
-function leave(notify=true){voice.reset();if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
+function connect() {
+  stream?.close();
+  $('#home').style.display='none';
+  $('#game').style.display='flex';
+  document.body.classList.add('in-game');
+  keyboard();
+  history.replaceState(null,'',`?room=${session.roomId}`);
+  const current=session;
+  const query=new URLSearchParams({room:current.roomId,player:current.playerId,token:current.token});
+  // Hosted proxies can buffer event streams. One outstanding read at a time
+  // also prevents an older canvas snapshot from overtaking a newer one.
+  if(current.transport==='poll'||(!current.transport&&!['localhost','127.0.0.1'].includes(location.hostname))) {
+    const controller=new AbortController();
+    let timer;
+    stream={close(){controller.abort();clearTimeout(timer)}};
+    async function read(){
+      let delay=280;
+      try {
+        const response=await fetch('/api/state?'+query,{cache:'no-store',signal:controller.signal});
+        if(session!==current||controller.signal.aborted)return;
+        if([403,404].includes(response.status)){leave(false);return;}
+        if(!response.ok)throw Error();
+        const snapshot=await response.json();
+        if(session===current&&!controller.signal.aborted)update(snapshot);
+      } catch { delay=850; }
+      if(session===current&&!controller.signal.aborted)timer=setTimeout(read,delay);
+    }
+    read();
+    return;
+  }
+  stream=new EventSource('/api/events?'+query);
+  stream.addEventListener('state',e=>{if(current===session)update(JSON.parse(e.data))});
+  stream.addEventListener('feedback',e=>toast(JSON.parse(e.data).text));
+  stream.addEventListener('removed',()=>{if(current===session)leave(false)});
+}
+function leave(notify=true){voice.reset();localInk.clear();stroke=null;votePending=false;if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
 $('.button-play').onclick=()=>join(false);$('.button-create').onclick=()=>join(true);$('.input-name').onkeydown=e=>{if(e.key==='Enter')join(false)};
 $('#game-logo a').onclick=e=>{e.preventDefault();leave()};
 const settingMap={slots:'slots',language:'language',drawtime:'drawtime',rounds:'rounds',mode:'mode',wordcount:'wordcount',hints:'hints',customwords:'customwords',customwordsonly:'customOnly'};
@@ -35,7 +70,7 @@ $('#button-start-game').onclick=()=>action('start');
 async function copyInvite(){try{await navigator.clipboard.writeText(`${location.origin}/?room=${session.roomId}`);toast('Invite link copied!')}catch{$('#input-invite').select();document.execCommand('copy');toast('Invite link selected')}}
 $('#copy-invite').onclick=copyInvite;$('.link-overlay').onclick=()=>$('.link-overlay').style.display='none';
 $$('.chat-form').forEach(form=>{form.onsubmit=e=>{e.preventDefault();const input=$('input',form);if(input.value.trim()){action('chat',{text:input.value.trim()});input.value='';$('.characters',form).textContent=''}};$('input',form).oninput=e=>{$('.characters',form).textContent=`${e.target.value.length}/100`}});
-function update(next){const previous=state;state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase){if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
+function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase){votePending=false;if(state.phase==='choosing'||state.phase==='lobby'){localInk.clear();canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
 if(previous && state.players.length!==previous.players.length)sound(state.players.length>previous.players.length?'join':'leave');
 if(previous && state.phase==='drawing' && state.timeLeft<=5 && state.timeLeft!==previous.timeLeft)sound('tick');
 if(previous && state.phase==='drawing' && state.players.some(p=>p.guessed&&!previous.players.find(q=>q.id===p.id)?.guessed))sound('playerGuessed');
@@ -43,8 +78,11 @@ voice.update(next,session.playerId);
 const me=session.playerId,drawer=state.players.find(p=>p.id===state.drawerId),isDrawer=state.drawerId===me,host=state.hostId===me;
 $('#game-clock .text').textContent=state.timeLeft??0;$('#game-round .text').textContent=`Round ${state.round||1} of ${state.settings.rounds}`;
 $('#game-word .description').textContent=state.phase==='lobby'?'WAITING':isDrawer?'DRAW THIS':'GUESS THIS';$('#game-word .word').textContent=state.phase==='lobby'?'':(state.word||state.mask||'');
-$('#game-players .players-list').innerHTML=state.players.map((p,i)=>`<div class="player ${i%2?'odd':''} ${p.guessed?'guessed':''}" data-player="${esc(p.id)}" role="button" tabindex="0"><div class="player-background"></div><div class="player-rank">#${1+state.players.filter(o=>o.score>p.score).length}</div><div class="player-info"><div class="player-name ${p.id===me?'me':''}">${esc(p.name)}${p.id===me?' (You)':''}</div><div class="player-score">${p.score} points</div></div><div class="player-avatar-container">${avatarHTML(p.avatar,p.id===state.hostId)}${p.id===state.drawerId?'<img class="drawing-pen" src="/img/pen.gif" alt="Drawing">':''}</div>${muted.has(p.id)?'<span class="muted-badge">Muted</span>':''}</div>`).join('');
+const list=$('#game-players .players-list');
+const rosterKey=JSON.stringify([state.players.map(p=>[p.id,p.name,p.avatar,p.guessed,p.score,p.speaking,p.voice]),state.drawerId,state.hostId,[...muted]]);
+if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state.players.map((p,i)=>`<div class="player ${i%2?'odd':''} ${p.guessed?'guessed':''} ${p.speaking?'speaking':''}" data-player="${esc(p.id)}" role="button" tabindex="0"><div class="player-background"></div><div class="player-rank">#${1+state.players.filter(o=>o.score>p.score).length}</div><div class="player-info"><div class="player-name ${p.id===me?'me':''}">${esc(p.name)}${p.id===me?' (You)':''}</div>${p.speaking?'<span class="voice-bars" aria-label="Speaking"><i></i><i></i><i></i></span>':''}<div class="player-score">${p.score} points</div></div><div class="player-avatar-container">${avatarHTML(p.avatar,p.id===state.hostId)}${p.id===state.drawerId?'<img class="drawing-pen" src="/img/pen.gif" alt="Drawing">':''}</div>${muted.has(p.id)?'<span class="muted-badge">Muted</span>':''}</div>`).join('');
 $$('[data-player]').forEach(el=>{el.onclick=()=>playerModal(el.dataset.player);el.onkeydown=e=>{if(e.key==='Enter')el.click()}});
+}
 const chat=$('#game-chat .chat-content'),atBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<60;const msgs=state.messages.filter(m=>!muted.has(m.playerId));const msgkey=msgs.map(m=>m.id).join(',');if(chat.dataset.key!==msgkey){chat.innerHTML=msgs.map(m=>`<p class="${esc(m.kind)}">${esc(m.text)}</p>`).join('');chat.dataset.key=msgkey;if(atBottom)chat.scrollTop=chat.scrollHeight;if(prefs.bubbles!==2&&!(prefs.bubbles===1&&isDrawer)&&previous){const last=msgs.at(-1);if(last&&last.id!==previous.messages.at(-1)?.id){$('.bubbles').innerHTML=`<p>${esc(last.text)}</p>`;setTimeout(()=>$('.bubbles').replaceChildren(),2500)}}}
 for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.disabled=!host;if(document.activeElement!==el){if(el.type==='checkbox')el.checked=!!state.settings[key];else if(key==='language'){el.value=state.settings.language}else el.value=state.settings[key]??''}}
 $('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=!host;$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
@@ -53,21 +91,74 @@ if(previous?.phase!==state.phase)$$('#game-canvas .overlay-content > div').forEa
 if(state.phase==='choosing'&&(previous?.phase!=='choosing'||previous.drawerId!==state.drawerId||JSON.stringify(previous.choices)!==JSON.stringify(state.choices))){const text=$('#game-canvas .overlay-content > .text');text.classList.add('show');text.textContent=isDrawer?'Choose a word':`${drawer?.name||'A player'} is choosing a word!`;const words=$('#game-canvas .words');words.classList.add('show');words.innerHTML=(state.choices||[]).map(w=>`<button class="word">${esc(w)}</button>`).join('');$$('button',words).forEach(b=>b.onclick=()=>action('choose',{word:b.textContent}))}
 if(state.phase==='reveal'){const el=$('#game-canvas .reveal');el.classList.add('show');$('.word',el).textContent=state.word;$('.reason',el).textContent=state.reason||'Time is up!';$('.player-container',el).innerHTML=state.players.map(p=>`<div class="player"><span class="name">${esc(p.name)}</span><span class="score">${p.score}</span></div>`).join('')}
 if(state.phase==='results'){const el=$('#game-canvas .result');el.classList.add('show');const ranks=[...state.players].sort((a,b)=>b.score-a.score);$('.winner-name',el).textContent=ranks[0]?.name||'';$('.winner-text',el).textContent=' is the winner!';[1,2,3].forEach((n)=>{const p=ranks[n-1];$(`.podest-${n}`,el).innerHTML=p?`<div class="avatar-container">${avatarHTML(p.avatar,n===1)}</div><div class="border"><strong>#${n} ${esc(p.name)}</strong><div>${p.score} points</div></div>`:''});$('.ranks',el).innerHTML=ranks.slice(3).map((p,i)=>`<span>${i+4}. ${esc(p.name)} — ${p.score}</span>`).join('')+(host?'<button id="play-again">Play again!</button>':'<p>Waiting for the owner to start again…</p>');if(host)$('#play-again').onclick=()=>action('start');}
-$('#game-wrapper').classList.toggle('toolbar-hidden',!isDrawer||state.phase!=='drawing');$('#game-rate').style.display=!isDrawer&&state.phase==='drawing'?'flex':'none';
+$('#game-wrapper').classList.toggle('toolbar-hidden',!isDrawer||state.phase!=='drawing');$('#game-rate').style.display=!isDrawer&&state.phase==='drawing'&&!votePending&&!Object.hasOwn(state.likes||{},me)?'flex':'none';
+for(const remote of state.strokes||[]){const local=localInk.get(remote.id);if(local?.finished&&remote.points.length>=local.points.length)localInk.delete(remote.id)}
 const key=JSON.stringify(state.strokes);if(key!==renderKey&&!stroke){renderKey=key;redraw()}
 }
 const canvas=$('#game-canvas canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
 function flood(x,y,hex){const img=ctx.getImageData(0,0,800,600),data=img.data;x=Math.max(0,Math.min(799,Math.round(x)));y=Math.max(0,Math.min(599,Math.round(y)));const idx=(y*800+x)*4,target=[...data.slice(idx,idx+4)],c=hex.match(/[a-f\d]{2}/gi)?.map(v=>parseInt(v,16))||[0,0,0];c[3]=255;if(c.every((v,i)=>v===target[i]))return;const stack=[y*800+x],seen=new Uint8Array(480000);while(stack.length){const p=stack.pop();if(seen[p])continue;seen[p]=1;const k=p*4;if(!target.every((v,i)=>Math.abs(data[k+i]-v)<24))continue;data.set(c,k);const px=p%800;if(px>0)stack.push(p-1);if(px<799)stack.push(p+1);if(p>=800)stack.push(p-800);if(p<479200)stack.push(p+800)}ctx.putImageData(img,0,0)}
 function paint(s){if(s.tool==='fill'){const p=s.points[0];flood(p.x,p.y,s.color);return}ctx.strokeStyle=s.color;ctx.fillStyle=s.color;ctx.lineWidth=s.width;ctx.lineCap='round';ctx.lineJoin='round';if(s.points.length===1){ctx.beginPath();ctx.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);ctx.fill();return}ctx.beginPath();s.points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke()}
-function redraw(){ctx.fillStyle='#ffffff';ctx.fillRect(0,0,800,600);for(const s of state?.strokes||[])paint(s);if(stroke)paint(stroke)}
-function point(e){const r=canvas.getBoundingClientRect();return{x:Math.max(0,Math.min(800,(e.clientX-r.left)*800/r.width)),y:Math.max(0,Math.min(600,(e.clientY-r.top)*600/r.height))}}
-canvas.oncontextmenu=e=>e.preventDefault();canvas.onpointerdown=e=>{if(!state||state.phase!=='drawing'||state.drawerId!==session.playerId)return;e.preventDefault();canvas.setPointerCapture(e.pointerId);stroke={id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool};redraw();if(tool==='fill')finishStroke();else{stroke.sent=0;flushStroke()}};
-let lastStrokeSend=0;
-let drawingQueue=Promise.resolve();
-function flushStroke(){if(!stroke)return;const from=Math.max(0,(stroke.sent||0)-1);if(stroke.sent===stroke.points.length)return;const chunk={id:stroke.id,points:stroke.points.slice(from),color:stroke.color,width:stroke.width,tool:stroke.tool};drawingQueue=drawingQueue.then(()=>action('draw',{stroke:chunk}));stroke.sent=stroke.points.length;lastStrokeSend=performance.now()}
-canvas.onpointermove=e=>{if(!stroke)return;const p=point(e),last=stroke.points.at(-1);if(Math.hypot(p.x-last.x,p.y-last.y)<1)return;stroke.points.push(p);paint({...stroke,points:[last,p]});if(performance.now()-lastStrokeSend>50)flushStroke()};
-function finishStroke(){if(!stroke)return;flushStroke();stroke=null;renderKey=''}
-canvas.onpointerup=finishStroke;canvas.onpointercancel=finishStroke;
+const localInk=new Map();
+let drawingQueue=Promise.resolve(), votePending=false;
+function redraw(){
+  ctx.fillStyle='#ffffff';
+  ctx.fillRect(0,0,800,600);
+  const remoteIds=new Set();
+  for(const remote of state?.strokes||[]){
+    remoteIds.add(remote.id);
+    const local=localInk.get(remote.id);
+    paint(local&&local.points.length>=remote.points.length?local:remote);
+  }
+  for(const local of localInk.values())if(!remoteIds.has(local.id))paint(local);
+}
+function point(e){
+  const r=canvas.getBoundingClientRect();
+  return {x:Math.round(Math.max(0,Math.min(800,(e.clientX-r.left)*800/r.width))),y:Math.round(Math.max(0,Math.min(600,(e.clientY-r.top)*600/r.height)))};
+}
+function transmit(line) {
+  if(line.queued || line.sent>=line.points.length)return;
+  line.queued=true;
+  const current=session;
+  drawingQueue=drawingQueue.then(async()=>{
+    while(session===current && localInk.has(line.id) && state?.phase==='drawing' && line.sent<line.points.length){
+      const offset=line.sent;
+      const points=line.points.slice(offset,offset+300);
+      const payload={...current,type:'draw',actionId:line.id+':'+offset,stroke:{id:line.id,offset,points,color:line.color,width:line.width,tool:line.tool}};
+      try{await api('/api/action',payload);line.sent+=points.length;}
+      catch(error){
+        if(error.status && error.status<500 && error.status!==409 && error.status!==429){localInk.delete(line.id);redraw();break;}
+        await new Promise(resolve=>setTimeout(resolve,350));
+      }
+    }
+  }).finally(()=>{line.queued=false;});
+}
+canvas.oncontextmenu=e=>e.preventDefault();
+canvas.onpointerdown=e=>{
+  if(stroke||!state||state.phase!=='drawing'||state.drawerId!==session.playerId)return;
+  e.preventDefault();
+  canvas.setPointerCapture(e.pointerId);
+  stroke={id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,lastSend:0};
+  // Wait for touch movement or release before committing a mark. A second
+  // fingertip may be starting a pinch, including when the fill tool is selected.
+  if(e.pointerType!=='touch'){localInk.set(stroke.id,stroke);paint(stroke);if(tool==='fill')finishStroke();else transmit(stroke);}
+};
+canvas.onpointermove=e=>{
+  if(!stroke||e.pointerId!==stroke.pointer||stroke.tool==='fill')return;
+  const p=point(e),last=stroke.points.at(-1);
+  if(Math.hypot(p.x-last.x,p.y-last.y)<2)return;
+  localInk.set(stroke.id,stroke);
+  stroke.points.push(p);paint({...stroke,points:[last,p]});
+  if(performance.now()-stroke.lastSend>=80){stroke.lastSend=performance.now();transmit(stroke);}
+};
+function finishStroke(e){
+  if(!stroke||(e&&e.pointerId!==stroke.pointer))return;
+  if(!localInk.has(stroke.id)){localInk.set(stroke.id,stroke);paint(stroke);}
+  stroke.finished=true;transmit(stroke);stroke=null;renderKey='';
+}
+canvas.onpointerup=finishStroke;
+function cancelTouch(){if(!stroke)return;if(localInk.has(stroke.id))finishStroke();else stroke=null;}
+canvas.onpointercancel=cancelTouch;
+canvas.addEventListener('canvasgesturestart',cancelTouch);
 const colors=['#ffffff','#c1c1c1','#ef130b','#ff7100','#ffe400','#00cc00','#00b2ff','#231fd3','#a300ba','#df69a7','#a0522d','#000000','#505050','#740b07','#c23800','#e8a200','#005510','#00569e','#0e0865','#550069','#873554','#63300d','#ffdab9','#b5e61d','#99d9ea','#b97a57'];
 $('#game-toolbar .colors').innerHTML=['top','bottom'].map((r,i)=>`<div class="${r}">${colors.slice(i*13,i*13+13).map(c=>`<button class="color" aria-label="Color ${c}" data-color="${c}" style="background:${c}"></button>`).join('')}</div>`).join('');
 function previewColors(){$('#color-preview-primary polygon').style.fill=color;$('#color-preview-secondary polygon').style.fill=secondary;$('.color-preview-mobile').style.background=color}
@@ -76,7 +167,15 @@ $('#game-toolbar .sizes .container').innerHTML=[4,8,12,20,32,40].map(n=>`<button
 $('.toolbar-group-tools').innerHTML='<button class="tool selected" data-tool="pen" title="Brush (B)" aria-label="Brush"><img src="/img/pen.gif" alt=""></button><button class="tool" data-tool="fill" title="Fill (F)" aria-label="Fill"><img src="/img/fill.gif" alt=""></button>';
 $('.toolbar-group-actions').innerHTML='<button class="tool" id="undo" title="Undo (U)" aria-label="Undo"><img src="/img/undo.gif" alt=""></button><button class="tool" id="clear" title="Clear canvas (C)" aria-label="Clear canvas"><img src="/img/clear.gif" alt=""></button>';
 $$('[data-tool]').forEach(el=>el.onclick=()=>{tool=el.dataset.tool;$$('[data-tool]').forEach(b=>b.classList.toggle('selected',b===el))});$('#undo').onclick=()=>drawingQueue=drawingQueue.then(()=>action('undo'));$('#clear').onclick=()=>drawingQueue=drawingQueue.then(()=>action('clear'));
-$('.like').onclick=()=>{action('like',{value:1});toast('You liked the drawing!')};$('.dislike').onclick=()=>{action('like',{value:-1});toast('You disliked the drawing.')};
+async function vote(value){
+  if(votePending||!state||state.phase!=='drawing'||Object.hasOwn(state.likes||{},session.playerId))return;
+  votePending=true;
+  $('#game-rate').style.display='none';
+  try {await api('/api/action',{...session,type:'like',value});}
+  catch {votePending=false;if(state)update(state);}
+}
+$('.like').onclick=()=>vote(1);
+$('.dislike').onclick=()=>vote(-1);
 function closeModal(){$('#modal').style.display='none'}
 function modal(title,html){$('#modal').style.display='flex';$('#modal .modal-title .text').textContent=title;$('#modal .modal-content').innerHTML=html;$('#modal .close').onclick=closeModal}
 $('#modal').onclick=e=>{if(e.target.id==='modal'||e.target.classList.contains('modal-wrapper'))closeModal()};

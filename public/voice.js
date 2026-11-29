@@ -11,6 +11,42 @@ export function createRoomVoice(send, notify) {
   const status = controls.querySelector('small');
   const peers = new Map(), seen = new Set();
   let mic, me, players = [], generation = 0, processing = Promise.resolve();
+  let audioContext, meterTimer, lastVoice = false, lastSignal = 0, lastLoud = 0;
+  function announce(active) {
+    const now = Date.now();
+    if (active === lastVoice && (!active || now-lastSignal<1800)) return;
+    lastVoice = active;
+    lastSignal = now;
+    send('speaking', {active}).catch(() => {});
+  }
+  function stopMeter() {
+    clearInterval(meterTimer);
+    if (audioContext) audioContext.close().catch(() => {});
+    audioContext = null;
+    lastVoice = false;
+    lastLoud = lastSignal = 0;
+  }
+  function startMeter() {
+    const AudioMeterContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioMeterContext) return;
+    try {
+      audioContext = new AudioMeterContext();
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      audioContext.createMediaStreamSource(mic).connect(analyser);
+      audioContext.resume().catch(() => {});
+      const samples = new Float32Array(analyser.fftSize);
+      meterTimer = setInterval(() => {
+        const track = mic?.getAudioTracks()[0];
+        if (!track?.enabled || track.readyState !== 'live') { announce(false); return; }
+        analyser.getFloatTimeDomainData(samples);
+        let energy = 0;
+        for(const x of samples) energy += x*x;
+        if(Math.sqrt(energy/samples.length) > .016) lastLoud = Date.now();
+        announce(Date.now()-lastLoud < 450);
+      },100);
+    } catch { stopMeter(); }
+  }
   function removePeer(id) {
     const peer = peers.get(id);
     if (!peer) return;
@@ -21,6 +57,7 @@ export function createRoomVoice(send, notify) {
   }
   function reset() {
     generation++;
+    stopMeter();
     mic?.getTracks().forEach(track => track.stop());
     mic = null;
     for (const id of peers.keys()) removePeer(id);
@@ -57,6 +94,7 @@ export function createRoomVoice(send, notify) {
       mic = captured;
       await send('voice', {enabled:true});
       if (request !== generation) return;
+      startMeter();
       join.textContent = 'Leave voice';
       mute.hidden = false;
       toggle.textContent = 'Voice ●';
@@ -72,6 +110,7 @@ export function createRoomVoice(send, notify) {
     const track = mic?.getAudioTracks()[0];
     if (!track) return;
     track.enabled = !track.enabled;
+    if (!track.enabled) { lastLoud=0; announce(false); }
     mute.textContent = track.enabled ? 'Mute mic' : 'Unmute mic';
     status.textContent = track.enabled ? 'Microphone on' : 'Microphone muted';
   };

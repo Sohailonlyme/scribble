@@ -1,6 +1,6 @@
 # Browser QA
 
-Run: 2026-11-19T12:00:03.587Z
+Run: 2026-11-29T10:29:32.779Z
 
 Chrome desktop 1440×1000 and mobile emulation 390×844. Two separate browser contexts use an isolated local server on port 3011.
 
@@ -28,4 +28,4 @@ None.
 
 ## Limits
 
-Mobile emulation does not replace physical phone checks. These checks validate local functionality, not exact parity with the original private server, word databases, scoring, or audio. Hosting has not been performed.
+Mobile emulation does not replace physical phone checks. These checks validate local functionality, not exact parity with the original private server, word databases, scoring, or audio. Deployment status is tracked separately by Sites.

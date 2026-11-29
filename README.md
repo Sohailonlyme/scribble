@@ -1,4 +1,4 @@
-# Skribbl local recreation
+# Scribble
 
 Run `npm start`, then open http://localhost:3000. To play together on the same network, run `HOST=0.0.0.0 npm start`, then open the server computer's LAN address on port 3000 and share a private room's invite link. Public matchmaking connects visitors to this independent instance only.
 
@@ -9,6 +9,8 @@ The hosted build runs as a Worker using D1 for room state. Run `node scripts/bui
 - `npm run check` — JavaScript syntax checks.
 - `npm test` — multiplayer server integration tests.
 - `node tests/browser.mjs` — Chrome UI tests (uses installed Google Chrome on macOS).
+
+Run `node tests/mobile-qa.mjs` for touch gestures and keyboard layout. Run `node scripts/build-worker.mjs && node tests/hosted-browser.mjs` for the delayed-network two-player drawing regression.
 
 Use two browser profiles or devices for two independent players. Create a private room, share the invite, change settings, start, choose a word, draw, guess, and check scores. Test undo, fill, right-click secondary colors, hints, timed turns, custom words, settings, moderation, and mobile touch interaction.
 

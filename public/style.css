@@ -24,3 +24,10 @@ html[data-theme=dark]{--paper:#313139;--alt:#27272e;--ink:#eee;--panel:rgba(8,36
 .voice-menu{position:absolute;right:0;top:calc(100% + 5px);display:grid;gap:8px;width:210px;text-align:left;background:#153281;padding:12px;border-radius:4px;box-shadow:0 3px 12px #0005}
 .voice-controls [hidden]{display:none}.voice-menu small{font-weight:500}.voice-audio{display:none}
 @media(max-width:650px){.voice-controls{right:11vw;font-size:12px}.voice-toggle{min-width:42px}.voice-menu button{min-height:44px}}
+.player.speaking .player-avatar-container .avatar{border-radius:50%;box-shadow:inset 0 0 0 3px #13b954}
+.voice-bars{position:absolute;right:var(--UNIT);bottom:3px;display:inline-flex;align-items:center;gap:2px;height:13px;padding:1px 4px;border-radius:5px;background:#156e39}
+.voice-bars i{width:3px;height:9px;background:white;border-radius:2px;animation:voice-wave .55s ease-in-out infinite alternate}
+.voice-bars i:nth-child(2){animation-delay:-.32s}.voice-bars i:nth-child(3){animation-delay:-.16s}
+@keyframes voice-wave{from{transform:scaleY(.3)}to{transform:scaleY(1)}}
+@media(prefers-reduced-motion:reduce){.voice-bars i{animation:none}}
+#game-chat .chat-content .rating{color:#7241ab;font-weight:700}

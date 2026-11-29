@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="469" height="100" viewBox="0 0 469 100" role="img" aria-labelledby="title">
+<title id="title">scribble</title>
+<style>
+.letter{fill:none;stroke-linecap:round;stroke-linejoin:round;animation:wobble .32s steps(1,end) infinite;transform-box:fill-box;transform-origin:center}.outline{stroke:#080808;stroke-width:15}.ink{stroke-width:7}.l2{animation-delay:-.11s}.l3{animation-delay:-.23s}.l4{animation-delay:-.07s}.l5{animation-delay:-.19s}.l6{animation-delay:-.28s}.l7{animation-delay:-.14s}.l8{animation-delay:-.04s}.pencil{animation:scribble .32s steps(1,end) infinite;transform-origin:434px 60px}@keyframes wobble{0%,100%{transform:translate(0,0) rotate(-.3deg)}33%{transform:translate(.6px,-.5px) rotate(.35deg)}66%{transform:translate(-.5px,.4px) rotate(-.1deg)}}@keyframes scribble{0%,100%{transform:rotate(-1deg)}33%{transform:rotate(1deg) translate(.4px,-.4px)}66%{transform:rotate(0deg) translate(-.5px,.5px)}}@media(prefers-reduced-motion:reduce){.letter,.pencil{animation:none}}
+</style>
+<defs>
+<path id="s" d="M46 39 Q36 30 23 36 Q10 41 13 51 Q16 59 33 61 Q48 64 45 75 Q41 87 23 84 L10 79"/>
+<path id="c" d="M94 39 Q83 32 73 38 Q61 44 62 60 Q61 78 73 83 Q85 89 97 78"/>
+<path id="r" d="M115 37 L113 84 M115 54 Q122 35 138 37"/>
+<path id="i" d="M157 38 L156 84 M157 16 L157 19"/>
+<path id="b1" d="M181 14 L180 83 Q194 91 208 79 Q219 69 211 53 Q204 39 183 43"/>
+<path id="b2" d="M236 14 L235 84 Q250 90 263 78 Q273 68 266 54 Q259 39 238 43"/>
+<path id="l" d="M292 14 L291 85"/>
+<path id="e" d="M319 62 L351 59 Q351 36 333 38 Q315 39 315 62 Q315 80 330 85 Q345 88 355 77"/>
+</defs>
+<g class="letter l1"><use href="#s" class="outline"/><use href="#s" class="ink" stroke="#ff3737"/></g>
+<g class="letter l2"><use href="#c" class="outline"/><use href="#c" class="ink" stroke="#ff9400"/></g>
+<g class="letter l3"><use href="#r" class="outline"/><use href="#r" class="ink" stroke="#fff020"/></g>
+<g class="letter l4"><use href="#i" class="outline"/><use href="#i" class="ink" stroke="#70df00"/></g>
+<g class="letter l5"><use href="#b1" class="outline"/><use href="#b1" class="ink" stroke="#00e5d7"/></g>
+<g class="letter l6"><use href="#b2" class="outline"/><use href="#b2" class="ink" stroke="#243cff"/></g>
+<g class="letter l7"><use href="#l" class="outline"/><use href="#l" class="ink" stroke="#a900fb"/></g>
+<g class="letter l8"><use href="#e" class="outline"/><use href="#e" class="ink" stroke="#f387e8"/></g>
+<g class="pencil" stroke="#080808" stroke-width="4" stroke-linejoin="round" transform="translate(-25 0)">
+<path d="M429 11 L449 19 L426 76 L411 92 L409 69 Z" fill="#ff9a19"/>
+<path d="M429 11 L449 19 L453 8 L434 1 Z" fill="#ff9cda"/>
+<path d="M409 69 L426 76 L411 92 Z" fill="#ffd096"/>
+<path d="M411 84 L411 92 L418 84 Z" fill="#191919"/>
+<path d="M434 24 L418 65" fill="none" stroke="#ffe35d" stroke-width="5"/>
+<path d="M443 26 L426 69" fill="none" stroke="#080808" stroke-width="3"/>
+</g>
+</svg>
