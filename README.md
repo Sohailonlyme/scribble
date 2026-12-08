@@ -1,6 +1,6 @@
 # Scribble
 
-Run `npm start`, then open http://localhost:3000. To play together on the same network, run `HOST=0.0.0.0 npm start`, then open the server computer's LAN address on port 3000 and share a private room's invite link. Public matchmaking connects visitors to this independent instance only.
+Run `npm ci` and `npm start`, then open http://localhost:3000. To play together on the same network, run `HOST=0.0.0.0 npm start`, then open the server computer's LAN address on port 3000 and share a private room's invite link. Public matchmaking connects visitors to this independent instance only.
 
 The hosted build runs as a Worker using D1 for room state. Run `node scripts/build-worker.mjs` to build it with the Site manifest.
 
@@ -16,7 +16,7 @@ Use two browser profiles or devices for two independent players. Create a privat
 
 ## Architecture
 
-The frontend is authored vanilla HTML/CSS/JavaScript. `server.mjs` is an independently implemented Node HTTP server with SSE state updates, authenticated player tokens and room-specific actions. The original production JavaScript is not included. No build or runtime dependencies are required; Playwright is only a development dependency.
+The frontend is authored vanilla HTML/CSS/JavaScript. `server.mjs` is an independently implemented Node HTTP server with WebSocket drawing updates, SSE fallback, authenticated player tokens and room-specific actions. The original production JavaScript is not included. No build or runtime dependencies are required; Playwright is only a development dependency.
 
 Local room state lives in memory and resets when the server restarts. Reports are appended to a local `reports.jsonl` file; they are not sent to Skribbl or an external moderation service. Rooms expire after disconnected participants leave. The hosted Worker exposes the same game actions and event stream.
 

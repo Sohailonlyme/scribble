@@ -4,12 +4,38 @@ const defaults={slots:8,drawtime:80,rounds:3,mode:0,wordcount:3,hints:2,customwo
 const id=()=>crypto.randomUUID().replaceAll('-','');
 
 export function createGameEngine({rooms,broadcast=()=>{},revealSeconds=5,report=async()=>{}}){
- const message=(r,text,kind='system',playerId=null)=>{r.messages.push({id:id(),text,kind,playerId});r.messages=r.messages.slice(-100);};
- function view(r,p){const elapsed=r.settings.drawtime-r.timeLeft;const hints=Math.min(r.settings.hints,Math.floor(elapsed/(r.settings.drawtime/(r.settings.hints+1))));return {id:r.id,revision:r.revision||0,private:r.private,hostId:r.hostId,players:[...r.players.values()].map(({token,streams,lastSeen,votes,identity,lastChat,speakingAt,...x})=>({...x,speaking:!!x.voice&&Date.now()-(speakingAt||0)<3500})),settings:r.settings,phase:r.phase,drawerId:r.drawerId,round:r.round,timeLeft:r.timeLeft,word:r.phase==='reveal'||r.phase==='results'||r.drawerId===p.id?r.word:'',mask:r.word.split('').map((c,i)=>c===' '? ' ':i<hints&&Number(r.settings.mode)!==1?c:'_').join(''),choices:r.phase==='choosing'&&p.id===r.drawerId?r.choices:[],strokes:r.strokes,messages:r.messages.filter(m=>!m.recipient||m.recipient===p.id),likes:r.likes,signals:(r.signals||[]).filter(s=>s.to===p.id&&s.at>Date.now()-30000).map(({to,at,...s})=>s)};}
- function reveal(r){r.phase='reveal';r.timeLeft=revealSeconds;message(r,`The word was ${r.word}!`);}
- function next(r){const ids=[...r.players.keys()];if(!ids.length)return;let idx=ids.indexOf(r.drawerId)+1;if(idx>=ids.length){idx=0;r.round++;}if(r.round>r.settings.rounds){r.phase='results';r.timeLeft=0;message(r,'Game finished!');return;}r.drawerId=ids[idx];r.phase='choosing';r.timeLeft=15;r.word='';r.strokes=[];r.likes={};for(const p of r.players.values())p.guessed=false;const words=wordsForLanguage(r.settings.language);const custom=r.settings.customwords.split(',').map(s=>s.trim()).filter(s=>s.length&&s.length<=32);let pool=r.settings.customOnly?custom:[...words,...custom];if(!pool.length)pool=words;pool=[...pool].sort(()=>Math.random()-.5);r.choices=pool.slice(0,r.settings.wordcount).map(w=>Number(r.settings.mode)===2?w+' '+pool[Math.floor(Math.random()*pool.length)]:w);}
- function choose(r,word){r.word=word;r.phase='drawing';r.timeLeft=r.settings.drawtime;message(r,`${r.players.get(r.drawerId)?.name} is drawing now!`);}
- function remove(r,p){for(const s of p.streams){s.write('event: removed\ndata: {}\n\n');s.end();}r.players.delete(p.id);r.signals=(r.signals||[]).filter(s=>s.to!==p.id&&s.from!==p.id);message(r,`${p.name} left.`);if(r.hostId===p.id)r.hostId=r.players.keys().next().value;if(!r.players.size){rooms.delete(r.id);return;}if(r.drawerId===p.id&&['choosing','drawing'].includes(r.phase))reveal(r);broadcast(r);}
+ const message=(r,text,kind='system',playerId=null,details={})=>{r.messages.push({id:id(),text,kind,playerId,...details});r.messages=r.messages.slice(-100);};
+ function view(r,p){const elapsed=r.settings.drawtime-r.timeLeft;const hints=Math.min(r.settings.hints,Math.floor(elapsed/(r.settings.drawtime/(r.settings.hints+1))));return {id:r.id,revision:r.revision||0,private:r.private,hostId:r.hostId,players:[...r.players.values()].map(({token,streams,lastSeen,votes,identity,lastChat,speakingAt,...x})=>({...x,speaking:!!x.voice&&Date.now()-(speakingAt||0)<3500})),settings:r.settings,phase:r.phase,reason:r.reason,drawerId:r.drawerId,round:r.round,timeLeft:r.timeLeft,word:r.phase==='reveal'||r.phase==='results'||r.drawerId===p.id?r.word:'',mask:r.word.split('').map((c,i)=>/[\s-]/.test(c)?c:i<hints&&Number(r.settings.mode)!==1?c:'_').join(''),choices:r.phase==='choosing'&&p.id===r.drawerId?r.choices:[],strokes:r.strokes,messages:r.messages.filter(m=>!m.recipient||m.recipient===p.id),likes:r.likes,signals:(r.signals||[]).filter(s=>s.to===p.id&&s.at>Date.now()-30000).map(({to,at,...s})=>s)};}
+ function reveal(r,reason='Time is up!'){r.reason=reason;r.phase='reveal';r.timeLeft=revealSeconds;message(r,`The word was '${r.word}'`,'answer');}
+ function next(r){const ids=[...r.players.keys()];if(!ids.length)return;let idx=ids.indexOf(r.drawerId)+1;if(idx>=ids.length){idx=0;r.round++;}if(r.round>r.settings.rounds){r.phase='results';r.timeLeft=0;message(r,'Game finished!');return;}r.drawerId=ids[idx];r.phase='choosing';r.timeLeft=15;r.word='';r.strokes=[];r.likes={};r.reason='';for(const p of r.players.values()){p.guessed=false;p.gain=0;}const words=wordsForLanguage(r.settings.language);const custom=r.settings.customwords.split(',').map(s=>s.trim()).filter(s=>s.length&&s.length<=32);let pool=r.settings.customOnly?custom:[...words,...custom];if(!pool.length)pool=words;pool=[...pool].sort(()=>Math.random()-.5);r.choices=pool.slice(0,r.settings.wordcount).map(w=>Number(r.settings.mode)===2?w+' '+pool[Math.floor(Math.random()*pool.length)]:w);}
+ function choose(r,word){r.word=word;r.phase='drawing';r.timeLeft=r.settings.drawtime;message(r,`${r.players.get(r.drawerId)?.name} is drawing now!`,'drawing');}
+ function remove(r,p){for(const s of p.streams){s.write('event: removed\ndata: {}\n\n');s.end();}r.players.delete(p.id);r.signals=(r.signals||[]).filter(s=>s.to!==p.id&&s.from!==p.id);message(r,`${p.name} left.`,'leave');if(r.hostId===p.id)r.hostId=r.players.keys().next().value;if(!r.players.size){rooms.delete(r.id);return;}if(r.drawerId===p.id&&['choosing','drawing'].includes(r.phase))reveal(r,'The drawer left!');broadcast(r);}
+
+function draw(r,p,s){
+  if(p.id!==r.drawerId||r.phase!=='drawing')throw Error('Not your turn');
+  if(!s||!Array.isArray(s.points)||!s.points.length||s.points.length>2000||!s.points.every(q=>Number.isFinite(q.x)&&Number.isFinite(q.y)&&q.x>=0&&q.x<=800&&q.y>=0&&q.y<=600)||!/^#[0-9a-f]{6}$/i.test(s.color))throw Error('Invalid stroke');
+  const strokeId=typeof s.id==='string'?s.id.slice(0,100):id();
+  let line=r.strokes.at(-1);
+  if(!line||line.id!==strokeId||line.tool==='fill'||s.tool==='fill'){
+    if(s.offset!==undefined&&s.offset!==0)throw Error('Invalid stroke offset');
+    if(r.strokes.length>=5000)throw Error('Drawing limit reached');
+    line={id:strokeId,points:[],color:s.color,width:Math.max(1,Math.min(64,Number(s.width)||8)),tool:s.tool==='fill'?'fill':'brush'};
+    r.strokes.push(line);
+  }
+  const offset=line.points.length;
+  const start=s.offset===undefined?offset:s.offset;
+  if(!Number.isInteger(start)||start<0||start>offset)throw Error('Invalid stroke offset');
+  const points=s.points.slice(offset-start).map(({x,y})=>({x,y}));
+  if(offset+points.length>20000)throw Error('Stroke limit reached');
+  line.points.push(...points);
+  return {...line,offset,points};
+}
+
+function editCanvas(r,p,type){
+  if(p.id!==r.drawerId||r.phase!=='drawing')throw Error('Not your turn');
+  if(type==='undo')r.strokes.pop();
+  else r.strokes=[];
+}
 
 async function applyAction(r,p,b){
  const host=p.id===r.hostId,drawer=p.id===r.drawerId;switch(b.type){case 'speaking':if(!p.voice)throw Error('Enable voice first');p.speakingAt=b.active?Date.now():0;break;
@@ -18,15 +44,15 @@ async function applyAction(r,p,b){
  case 'settings':if(!host||r.phase!=='lobby')throw Error('Only the host can change lobby settings');{const s=b.settings||{};for(const [key,min,max] of [['slots',2,20],['drawtime',15,240],['rounds',2,10],['mode',0,2],['wordcount',1,5],['hints',0,5],['language',0,27]])if(key in s)r.settings[key]=Math.max(min,Math.min(max,Math.floor(Number(s[key])||min)));if('customwords'in s)r.settings.customwords=String(s.customwords).slice(0,20000);if('customOnly'in s)r.settings.customOnly=!!s.customOnly;}break;
  case 'start':if(!host||!['lobby','results'].includes(r.phase))throw Error('Cannot start');if(r.settings.customOnly&&r.settings.customwords.split(',').filter(x=>x.trim().length&&x.trim().length<=32).length<10)throw Error('Enter at least 10 custom words');for(const x of r.players.values())x.score=0;r.round=1;r.drawerId=null;next(r);break;
  case 'choose':if(!drawer||r.phase!=='choosing'||!r.choices.includes(b.word))throw Error('Invalid word');choose(r,b.word);break;
- case 'draw':if(!drawer||r.phase!=='drawing')throw Error('Not your turn');{const s=b.stroke;if(!s||!Array.isArray(s.points)||!s.points.length||s.points.length>2000||!s.points.every(q=>Number.isFinite(q.x)&&Number.isFinite(q.y)&&q.x>=0&&q.x<=800&&q.y>=0&&q.y<=600)||!/^#[0-9a-f]{6}$/i.test(s.color))throw Error('Invalid stroke');if(r.strokes.length>=5000)throw Error('Drawing limit reached');const strokeId=typeof s.id==='string'?s.id.slice(0,100):id();const last=r.strokes.at(-1);const points=s.points.map(({x,y})=>({x,y}));if(last?.id===strokeId&&last.tool!=='fill'&&s.tool!=='fill'){const offset=s.offset===undefined?last.points.length:s.offset;if(!Number.isInteger(offset)||offset<0||offset>last.points.length)throw Error('Invalid stroke offset');const newPoints=points.slice(last.points.length-offset);if(last.points.length+newPoints.length>20000)throw Error('Stroke limit reached');last.points.push(...newPoints);}else {if(s.offset!==undefined&&s.offset!==0)throw Error('Invalid stroke offset');r.strokes.push({id:strokeId,points,color:s.color,width:Math.max(1,Math.min(64,Number(s.width)||8)),tool:s.tool==='fill'?'fill':'brush'});}}break;
- case 'undo':case 'clear':if(!drawer||r.phase!=='drawing')throw Error('Not your turn');if(b.type==='undo')r.strokes.pop();else r.strokes=[];break;
- case 'chat':{const text=String(b.text||'').trim().slice(0,100);if(!text)break;if(p.lastChat&&Date.now()-p.lastChat<300)throw Error('Please slow down');p.lastChat=Date.now();if(r.phase==='drawing'&&text.toLowerCase()===r.word.toLowerCase()){if(drawer||p.guessed)break;p.guessed=true;const points=Math.round(100+400*r.timeLeft/r.settings.drawtime);p.score+=points;const d=r.players.get(r.drawerId);if(d)d.score+=100;message(r,`${p.name} guessed the word!`,'correct',p.id);if([...r.players.values()].every(x=>x.id===r.drawerId||x.guessed))reveal(r);}else if(!drawer&&!p.guessed||r.phase!=='drawing'){message(r,`${p.name}: ${text}`,'chat',p.id);if(r.phase==='drawing'&&near(text.toLowerCase(),r.word.toLowerCase())){r.messages.push({id:id(),text:`${text} is close!`,kind:'close',recipient:p.id});}}}break;
+ case 'draw':draw(r,p,b.stroke);break;
+ case 'undo':case 'clear':editCanvas(r,p,b.type);break;
+ case 'chat':{const text=String(b.text||'').trim().slice(0,100);if(!text)break;if(p.lastChat&&Date.now()-p.lastChat<300)throw Error('Please slow down');p.lastChat=Date.now();if(r.phase==='drawing'&&text.toLowerCase()===r.word.toLowerCase()){if(drawer||p.guessed)break;p.guessed=true;const points=Math.round(100+400*r.timeLeft/r.settings.drawtime);p.score+=points;p.gain=points;const d=r.players.get(r.drawerId);if(d){d.score+=100;d.gain=(d.gain||0)+100;}message(r,`${p.name} guessed the word!`,'correct',p.id);if([...r.players.values()].every(x=>x.id===r.drawerId||x.guessed))reveal(r,'Everyone guessed the word!');}else if(!drawer&&!p.guessed||r.phase!=='drawing'){message(r,`${p.name}: ${text}`,'chat',p.id,{author:p.name});if(r.phase==='drawing'&&near(text.toLowerCase(),r.word.toLowerCase())){r.messages.push({id:id(),text:`${text} is close!`,kind:'close',recipient:p.id});}}}break;
  case 'kick':case 'ban':case 'votekick':{const t=r.players.get(b.targetId);if(!t||t.id===p.id)throw Error('Invalid player');if(b.type==='votekick'){t.votes.add(p.id);if(t.votes.size<Math.max(2,Math.ceil((r.players.size-1)/2)))break;}else if(!host)throw Error('Host only');if(b.type==='ban')r.banned.add(t.identity);remove(r,t);}break;
  case 'report':if(!r.players.has(b.targetId))throw Error('Invalid player');await report({at:new Date().toISOString(),room:r.id,reporter:p.id,target:b.targetId,reason:String(b.reason||'').slice(0,500)});break;
- case 'like':if(drawer||r.phase!=='drawing')throw Error('Cannot rate now');if(b.value!==1&&b.value!==-1)throw Error('Invalid rating');if(Object.hasOwn(r.likes,p.id))throw Error('You already rated this drawing');r.likes[p.id]=b.value;message(r,`${p.name} ${b.value===1?'liked':'disliked'} the drawing!`,'rating',p.id);break;
+ case 'like':if(drawer||r.phase!=='drawing')throw Error('Cannot rate now');if(b.value!==1&&b.value!==-1)throw Error('Invalid rating');if(Object.hasOwn(r.likes,p.id))throw Error('You already rated this drawing');r.likes[p.id]=b.value;message(r,`${p.name} ${b.value===1?'liked':'disliked'} the drawing!`,'rating',p.id,{value:b.value});break;
  case 'leave':remove(r,p);return;default:throw Error('Unknown action');}
 }
 async function action(r,p,b){const actionId=typeof b.actionId==='string'?b.actionId.slice(0,100):null;if(actionId&&(r.actions||[]).some(a=>a.id===actionId&&a.playerId===p.id))return;await applyAction(r,p,b);if(actionId){r.actions=(r.actions||[]).filter(a=>a.at>Date.now()-60000).slice(-199);r.actions.push({id:actionId,playerId:p.id,at:Date.now()});}}
-return {view,next,choose,reveal,remove,message,action};
+return {draw,editCanvas,view,next,choose,reveal,remove,message,action};
 }
 export {defaults,id};

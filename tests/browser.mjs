@@ -40,11 +40,35 @@ await check('lobby chat reaches other player',async()=>{await guest.locator('#ga
 await host.locator('#button-start-game').click();await host.locator('#game-canvas .words .word').first().waitFor({state:'visible'});const word=await host.locator('#game-canvas .words .word').first().innerText();await host.locator('#game-canvas .words .word').first().click();
 await host.waitForFunction(()=>document.querySelector('#game-canvas .overlay-content').style.top==='-100%');
 await check('word hidden from guesser',async()=>{assert.notEqual(await guest.locator('#game-word .word').innerText(),word);assert.equal(await host.locator('#game-word .word').innerText(),word)});
+await check('live ink reaches the guest before pointer-up with delayed HTTP responses',async()=>{
+  await host.route('**/api/action',async route=>{
+    const response=await route.fetch();
+    if(route.request().postDataJSON().type==='draw')await new Promise(resolve=>setTimeout(resolve,1000));
+    await route.fulfill({response});
+  });
+  const rect=await host.locator('canvas').boundingBox();
+  await host.mouse.move(rect.x+rect.width/4,rect.y+rect.height/2);
+  await host.mouse.down();
+  try {
+    await host.mouse.move(rect.x+rect.width*.75,rect.y+rect.height/2,{steps:10});
+    await guest.waitForFunction(()=>document.querySelector('canvas').getContext('2d').getImageData(550,300,1,1).data[0]<100,null,{timeout:500});
+  } finally {
+    await host.mouse.up();
+    await host.unrouteAll({behavior:'wait'});
+    await host.locator('#clear').click();
+  }
+});
 const box=await host.locator('#game-canvas canvas').boundingBox();await host.mouse.move(box.x+box.width*.25,box.y+box.height*.3);await host.mouse.down();await host.mouse.move(box.x+box.width*.7,box.y+box.height*.7,{steps:12});await host.mouse.up();
 await check('drawing synchronized to second browser',async()=>{await guest.waitForFunction(()=>document.querySelector('canvas').getContext('2d').getImageData(200,180,1,1).data[0]<100);await guest.waitForFunction(()=>document.querySelector('canvas').getContext('2d').getImageData(560,420,1,1).data[0]<100);let same=false; for(let attempt=0;attempt<30&&!same;attempt++){const [a,b]=await Promise.all([host,guest].map(page=>page.locator('canvas').evaluate(c=>c.toDataURL())));same=a===b;if(!same)await new Promise(resolve=>setTimeout(resolve,80));}assert.ok(same,'completed stroke must converge pixel-for-pixel');await host.screenshot({path:evidence('local-drawing'),fullPage:true})});
 await check('undo synchronizes',async()=>{await host.locator('#undo').click();await guest.waitForFunction(()=>document.querySelector('canvas').getContext('2d').getImageData(200,180,1,1).data[0]===255)});
 await check('fill and clear synchronize',async()=>{await host.locator('[data-tool="fill"]').click();await host.locator('[data-color="#ef130b"]').click();await host.locator('canvas').click({position:{x:30,y:30}});await guest.waitForFunction(()=>{const d=document.querySelector('canvas').getContext('2d').getImageData(10,10,1,1).data;return d[0]===239&&d[1]===19});await host.locator('#clear').click();await guest.waitForFunction(()=>document.querySelector('canvas').getContext('2d').getImageData(10,10,1,1).data[1]===255)});
-await check('correct guess reveals word and awards score',async()=>{await guest.locator('#game-chat input').fill(word);await guest.locator('#game-chat input').press('Enter');await host.locator('#game-canvas .reveal.show').waitFor({state:'visible'});assert.equal(await host.locator('#game-canvas .reveal .word').innerText(),word);assert.match(await guest.locator('#game-players').innerText(),/[1-9]\d+ points/)});
+await check('chat distinguishes votes and player names',async()=>{
+  await guest.locator('#game-rate .dislike').click();
+  await host.locator('.chat-content .disliked').waitFor();
+  assert.equal(await host.locator('.chat-content .disliked').evaluate(el=>getComputedStyle(el).color),'rgb(224, 19, 19)');
+  assert.ok(await host.locator('.chat-content .chat strong').count());
+});
+await check('correct guess reveals word and awards score',async()=>{await guest.locator('#game-chat input').fill(word);await guest.locator('#game-chat input').press('Enter');await host.locator('#game-canvas .reveal.show').waitFor({state:'visible'});assert.equal(await host.locator('#game-canvas .reveal .word').innerText(),word);assert.equal(await host.locator('.reveal .reason').innerText(),'Everyone guessed the word!');assert.equal(await host.locator('.chat-content .correct').evaluate(el=>getComputedStyle(el).color),'rgb(86, 206, 39)');assert.match(await guest.locator('#game-players').innerText(),/[1-9]\d+ points/)});
 await check('settings and theme persist',async()=>{await host.locator('#game-settings').click();await host.locator('#pref-dark').check();assert.equal(await host.locator('html').getAttribute('data-theme'),'dark');await host.locator('#modal .close').click()});
 await check('mobile homepage fits viewport',async()=>{const c=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});const p=await c.newPage();p.on('pageerror',e=>errors.push(e.message));await p.goto('http://127.0.0.1:3011');await p.locator('.logo-big .avatar').first().waitFor();await p.evaluate(()=>document.fonts.ready);await p.screenshot({path:evidence('local-mobile'),fullPage:true});assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await p.locator('.input-name').fill('Mobile');await p.locator('.button-create').click();await p.locator('#game').waitFor({state:'visible'});await p.screenshot({path:evidence('local-mobile-lobby'),fullPage:true});assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await p.locator('#button-start-game').tap();
 const option=p.locator('#game-canvas .words .word').first();

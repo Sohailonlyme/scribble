@@ -57,6 +57,7 @@ try {
   }
   await guest.locator('.like').click();
   await artist.getByText('Guest liked the drawing!',{exact:true}).first().waitFor();
+  assert.equal(await artist.locator('.chat-content .liked').evaluate(el=>getComputedStyle(el).color),'rgb(86, 206, 39)');
   assert.equal(await guest.locator('.dislike').isVisible(),false);
   console.log('PASS: built Worker, two public players, manual start, immediate second line under delayed writes, both lines on both canvases, single named vote and no reconnect popup.');
 }finally{await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));sql.close();}

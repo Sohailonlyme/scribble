@@ -26,7 +26,7 @@ function toast(text){let el=$('#toast');if(!el){el=document.createElement('div')
 async function api(path,data){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error||'Request failed'),{status:response.status});return result}
 async function action(type,data={}){if(!session)return;try{return await api('/api/action',{...session,type,...data})}catch(e){toast(e.message)}}
 async function join(isPrivate=false){const name=$('.input-name').value.trim()||'Player';store.set('name',name);store.set('language',$('.container-name-lang select').value);$('#load').style.display='block';try{session=await api('/api/join',{name,avatar,private:isPrivate,room:isPrivate?undefined:new URLSearchParams(location.search).get('room'),language:+$('.container-name-lang select').value,clientId:store.get('clientId',null)||(()=>{const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');store.set('clientId',id);return id})()});sessionStorage.setItem('skribblSession',JSON.stringify(session));connect();}catch(e){toast(e.message)}finally{$('#load').style.display='none'}}
-function connect() {
+function connect(fallback=false) {
   stream?.close();
   $('#home').style.display='none';
   $('#game').style.display='flex';
@@ -56,8 +56,41 @@ function connect() {
     read();
     return;
   }
+  if(!fallback&&current.transport==='ws'&&window.WebSocket){
+    const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/live');
+    stream=socket;
+    const timeout=setTimeout(()=>socket.close(),5000);
+    socket.onopen=()=>socket.send(JSON.stringify(current));
+    socket.onmessage=event=>{
+      if(stream!==socket)return;
+      clearTimeout(timeout);
+      const packet=JSON.parse(event.data);
+      if(packet.type==='removed')return leave(false);
+      if(packet.type==='ink')return receiveInk(packet);
+      if(packet.type==='reset'){localInk.clear();stroke=null;renderKey='';}
+      update(packet.state);
+    };
+    socket.onclose=event=>{
+      clearTimeout(timeout);
+      if(stream!==socket||session!==current)return;
+      if(event.code===1008)return leave(false);
+      connect(true);
+    };
+    return;
+  }
   stream=new EventSource('/api/events?'+query);
-  stream.addEventListener('state',e=>{if(current===session)update(JSON.parse(e.data))});
+  const events=stream;
+  events.addEventListener('state',e=>{
+    if(current!==session||events!==stream)return;
+    update(JSON.parse(e.data));
+    if(fallback){
+      fallback=false;
+      for(const line of localInk.values()){
+        line.sent=state.strokes.find(s=>s.id===line.id)?.points.length||0;
+        transmit(line);
+      }
+    }
+  });
   stream.addEventListener('feedback',e=>toast(JSON.parse(e.data).text));
   stream.addEventListener('removed',()=>{if(current===session)leave(false)});
 }
@@ -70,34 +103,50 @@ $('#button-start-game').onclick=()=>action('start');
 async function copyInvite(){try{await navigator.clipboard.writeText(`${location.origin}/?room=${session.roomId}`);toast('Invite link copied!')}catch{$('#input-invite').select();document.execCommand('copy');toast('Invite link selected')}}
 $('#copy-invite').onclick=copyInvite;$('.link-overlay').onclick=()=>$('.link-overlay').style.display='none';
 $$('.chat-form').forEach(form=>{form.onsubmit=e=>{e.preventDefault();const input=$('input',form);if(input.value.trim()){action('chat',{text:input.value.trim()});input.value='';$('.characters',form).textContent=''}};$('input',form).oninput=e=>{$('.characters',form).textContent=`${e.target.value.length}/100`}});
-function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase){votePending=false;if(state.phase==='choosing'||state.phase==='lobby'){localInk.clear();canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
+function chatRow(message){
+  const {kind,text,author,value}=message;
+  const rating=kind==='rating'?(value===-1?' disliked':' liked'):'';
+  const body=author?`<strong>${esc(author)}:</strong>${esc(text.slice(author.length+1))}`:esc(text);
+  return `<p class="${esc(kind)}${rating}">${body}</p>`;
+}
+function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;const snapshot=!!next.strokes;next.strokes??=previous?.strokes||[];state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase){votePending=false;if(state.phase!=='drawing')localInk.clear();if(state.phase==='choosing'||state.phase==='lobby'){canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
 if(previous && state.players.length!==previous.players.length)sound(state.players.length>previous.players.length?'join':'leave');
 if(previous && state.phase==='drawing' && state.timeLeft<=5 && state.timeLeft!==previous.timeLeft)sound('tick');
 if(previous && state.phase==='drawing' && state.players.some(p=>p.guessed&&!previous.players.find(q=>q.id===p.id)?.guessed))sound('playerGuessed');
 voice.update(next,session.playerId);
 const me=session.playerId,drawer=state.players.find(p=>p.id===state.drawerId),isDrawer=state.drawerId===me,host=state.hostId===me;
 $('#game-clock .text').textContent=state.timeLeft??0;$('#game-round .text').textContent=`Round ${state.round||1} of ${state.settings.rounds}`;
-$('#game-word .description').textContent=state.phase==='lobby'?'WAITING':isDrawer?'DRAW THIS':'GUESS THIS';$('#game-word .word').textContent=state.phase==='lobby'?'':(state.word||state.mask||'');
+$('#game-word .description').textContent=state.phase==='lobby'?'WAITING':isDrawer&&state.phase==='drawing'?'DRAW THIS':'GUESS THIS';$('#game-word .word').textContent=state.phase==='lobby'?'':(state.word||state.mask||'');
+const wordLabel=$('#game-word .word');
+wordLabel.dataset.lengths=wordLabel.textContent.split(/[\s-]+/).filter(Boolean).map(part=>part.length).join(' ');
 const list=$('#game-players .players-list');
-const rosterKey=JSON.stringify([state.players.map(p=>[p.id,p.name,p.avatar,p.guessed,p.score,p.speaking,p.voice]),state.drawerId,state.hostId,[...muted]]);
-if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state.players.map((p,i)=>`<div class="player ${i%2?'odd':''} ${p.guessed?'guessed':''} ${p.speaking?'speaking':''}" data-player="${esc(p.id)}" role="button" tabindex="0"><div class="player-background"></div><div class="player-rank">#${1+state.players.filter(o=>o.score>p.score).length}</div><div class="player-info"><div class="player-name ${p.id===me?'me':''}">${esc(p.name)}${p.id===me?' (You)':''}</div>${p.speaking?'<span class="voice-bars" aria-label="Speaking"><i></i><i></i><i></i></span>':''}<div class="player-score">${p.score} points</div></div><div class="player-avatar-container">${avatarHTML(p.avatar,p.id===state.hostId)}${p.id===state.drawerId?'<img class="drawing-pen" src="/img/pen.gif" alt="Drawing">':''}</div>${muted.has(p.id)?'<span class="muted-badge">Muted</span>':''}</div>`).join('');
+const rosterKey=JSON.stringify([state.players.map(p=>[p.id,p.name,p.avatar,p.guessed,p.score,p.speaking,p.voice]),state.phase,state.drawerId,state.hostId,[...muted]]);
+if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state.players.map((p,i)=>`<div class="player ${i%2?'odd':''} ${p.guessed&&state.phase==='drawing'?'guessed':''} ${p.speaking?'speaking':''}" data-player="${esc(p.id)}" role="button" tabindex="0"><div class="player-background"></div><div class="player-rank">#${1+state.players.filter(o=>o.score>p.score).length}</div><div class="player-info"><div class="player-name ${p.id===me?'me':''}">${esc(p.name)}${p.id===me?' (You)':''}</div>${p.speaking?'<span class="voice-bars" aria-label="Speaking"><i></i><i></i><i></i></span>':''}<div class="player-score">${p.score} points</div></div><div class="player-avatar-container">${avatarHTML(p.avatar,p.id===state.hostId)}${p.id===state.drawerId&&state.phase==='drawing'?'<img class="drawing-pen" src="/img/pen.gif" alt="Drawing">':''}</div>${muted.has(p.id)?'<span class="muted-badge">Muted</span>':''}</div>`).join('');
 $$('[data-player]').forEach(el=>{el.onclick=()=>playerModal(el.dataset.player);el.onkeydown=e=>{if(e.key==='Enter')el.click()}});
 }
-const chat=$('#game-chat .chat-content'),atBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<60;const msgs=state.messages.filter(m=>!muted.has(m.playerId));const msgkey=msgs.map(m=>m.id).join(',');if(chat.dataset.key!==msgkey){chat.innerHTML=msgs.map(m=>`<p class="${esc(m.kind)}">${esc(m.text)}</p>`).join('');chat.dataset.key=msgkey;if(atBottom)chat.scrollTop=chat.scrollHeight;if(prefs.bubbles!==2&&!(prefs.bubbles===1&&isDrawer)&&previous){const last=msgs.at(-1);if(last&&last.id!==previous.messages.at(-1)?.id){$('.bubbles').innerHTML=`<p>${esc(last.text)}</p>`;setTimeout(()=>$('.bubbles').replaceChildren(),2500)}}}
+const chat=$('#game-chat .chat-content'),atBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<60;const msgs=state.messages.filter(m=>!muted.has(m.playerId));const msgkey=msgs.map(m=>m.id).join(',');if(chat.dataset.key!==msgkey){chat.innerHTML=msgs.map(chatRow).join('');chat.dataset.key=msgkey;if(atBottom)chat.scrollTop=chat.scrollHeight;if(state.phase==='reveal')$('.bubbles').replaceChildren();else if(prefs.bubbles!==2&&!(prefs.bubbles===1&&isDrawer)&&previous){const last=msgs.at(-1);if(last&&last.id!==previous.messages.at(-1)?.id){$('.bubbles').innerHTML=`<p>${esc(last.text)}</p>`;setTimeout(()=>$('.bubbles').replaceChildren(),2500)}}}
 for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.disabled=!host;if(document.activeElement!==el){if(el.type==='checkbox')el.checked=!!state.settings[key];else if(key==='language'){el.value=state.settings.language}else el.value=state.settings[key]??''}}
 $('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=!host;$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
 const overlay=$('#game-canvas .overlay'),content=$('#game-canvas .overlay-content');const show=state.phase!=='drawing';overlay.classList.toggle('show',show);content.style.top=show?'0':'-100%';
 if(previous?.phase!==state.phase)$$('#game-canvas .overlay-content > div').forEach(el=>el.classList.remove('show'));$('#game-canvas .room').classList.toggle('show',state.phase==='lobby');
 if(state.phase==='choosing'&&(previous?.phase!=='choosing'||previous.drawerId!==state.drawerId||JSON.stringify(previous.choices)!==JSON.stringify(state.choices))){const text=$('#game-canvas .overlay-content > .text');text.classList.add('show');text.textContent=isDrawer?'Choose a word':`${drawer?.name||'A player'} is choosing a word!`;const words=$('#game-canvas .words');words.classList.add('show');words.innerHTML=(state.choices||[]).map(w=>`<button class="word">${esc(w)}</button>`).join('');$$('button',words).forEach(b=>b.onclick=()=>action('choose',{word:b.textContent}))}
-if(state.phase==='reveal'){const el=$('#game-canvas .reveal');el.classList.add('show');$('.word',el).textContent=state.word;$('.reason',el).textContent=state.reason||'Time is up!';$('.player-container',el).innerHTML=state.players.map(p=>`<div class="player"><span class="name">${esc(p.name)}</span><span class="score">${p.score}</span></div>`).join('')}
+if(state.phase==='reveal'){const el=$('#game-canvas .reveal');el.classList.add('show');$('.word',el).textContent=state.word;$('.reason',el).textContent=state.reason||'Time is up!';$('.player-container',el).innerHTML=[...state.players].sort((a,b)=>(b.gain||0)-(a.gain||0)).map(p=>`<div class="player"><span class="name">${esc(p.name)}</span><span class="score${p.gain?'':' zero'}">${p.gain?'+'+p.gain:'0'}</span></div>`).join('')}
 if(state.phase==='results'){const el=$('#game-canvas .result');el.classList.add('show');const ranks=[...state.players].sort((a,b)=>b.score-a.score);$('.winner-name',el).textContent=ranks[0]?.name||'';$('.winner-text',el).textContent=' is the winner!';[1,2,3].forEach((n)=>{const p=ranks[n-1];$(`.podest-${n}`,el).innerHTML=p?`<div class="avatar-container">${avatarHTML(p.avatar,n===1)}</div><div class="border"><strong>#${n} ${esc(p.name)}</strong><div>${p.score} points</div></div>`:''});$('.ranks',el).innerHTML=ranks.slice(3).map((p,i)=>`<span>${i+4}. ${esc(p.name)} — ${p.score}</span>`).join('')+(host?'<button id="play-again">Play again!</button>':'<p>Waiting for the owner to start again…</p>');if(host)$('#play-again').onclick=()=>action('start');}
 $('#game-wrapper').classList.toggle('toolbar-hidden',!isDrawer||state.phase!=='drawing');$('#game-rate').style.display=!isDrawer&&state.phase==='drawing'&&!votePending&&!Object.hasOwn(state.likes||{},me)?'flex':'none';
+if(!snapshot)return;
 for(const remote of state.strokes||[]){const local=localInk.get(remote.id);if(local?.finished&&remote.points.length>=local.points.length)localInk.delete(remote.id)}
-const key=JSON.stringify(state.strokes);if(key!==renderKey&&!stroke){renderKey=key;redraw()}
+const key=JSON.stringify(state.strokes);if(key!==renderKey){renderKey=key;redraw()}
 }
 const canvas=$('#game-canvas canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
 function flood(x,y,hex){const img=ctx.getImageData(0,0,800,600),data=img.data;x=Math.max(0,Math.min(799,Math.round(x)));y=Math.max(0,Math.min(599,Math.round(y)));const idx=(y*800+x)*4,target=[...data.slice(idx,idx+4)],c=hex.match(/[a-f\d]{2}/gi)?.map(v=>parseInt(v,16))||[0,0,0];c[3]=255;if(c.every((v,i)=>v===target[i]))return;const stack=[y*800+x],seen=new Uint8Array(480000);while(stack.length){const p=stack.pop();if(seen[p])continue;seen[p]=1;const k=p*4;if(!target.every((v,i)=>Math.abs(data[k+i]-v)<24))continue;data.set(c,k);const px=p%800;if(px>0)stack.push(p-1);if(px<799)stack.push(p+1);if(p>=800)stack.push(p-800);if(p<479200)stack.push(p+800)}ctx.putImageData(img,0,0)}
-function paint(s){if(s.tool==='fill'){const p=s.points[0];flood(p.x,p.y,s.color);return}ctx.strokeStyle=s.color;ctx.fillStyle=s.color;ctx.lineWidth=s.width;ctx.lineCap='round';ctx.lineJoin='round';if(s.points.length===1){ctx.beginPath();ctx.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);ctx.fill();return}ctx.beginPath();s.points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke()}
+function paint(s,offset=0){if(s.tool==='fill'){const p=s.points[0];flood(p.x,p.y,s.color);return}ctx.strokeStyle=s.color;ctx.fillStyle=s.color;ctx.lineWidth=s.width;ctx.lineCap='round';ctx.lineJoin='round';if(!offset){ctx.beginPath();ctx.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);ctx.fill();}
+  for(let i=Math.max(1,offset);i<s.points.length;i++){
+    ctx.beginPath();
+    ctx.moveTo(s.points[i-1].x,s.points[i-1].y);
+    ctx.lineTo(s.points[i].x,s.points[i].y);
+    ctx.stroke();
+  }
+}
 const localInk=new Map();
 let drawingQueue=Promise.resolve(), votePending=false;
 function redraw(){
@@ -115,7 +164,32 @@ function point(e){
   const r=canvas.getBoundingClientRect();
   return {x:Math.round(Math.max(0,Math.min(800,(e.clientX-r.left)*800/r.width))),y:Math.round(Math.max(0,Math.min(600,(e.clientY-r.top)*600/r.height)))};
 }
+function receiveInk({stroke:part,revision}){
+  if(!state||revision<=state.revision)return;
+  state.revision=revision;
+  renderKey='';
+  let line=state.strokes.at(-1);
+  if(!part.offset){
+    line={...part,points:[]};
+    state.strokes.push(line);
+  }
+  if(line?.id!==part.id||line.points.length!==part.offset)return stream.close();
+  line.points.push(...part.points);
+  const local=localInk.get(part.id);
+  if(local){
+    if(local.finished&&line.points.length===local.points.length)localInk.delete(part.id);
+  }else paint(line,part.offset);
+}
 function transmit(line) {
+  if(window.WebSocket&&stream instanceof WebSocket&&stream.readyState===WebSocket.OPEN){
+    while(line.sent<line.points.length){
+      const offset=line.sent;
+      const points=line.points.slice(offset,offset+300);
+      stream.send(JSON.stringify({type:'draw',stroke:{id:line.id,offset,points,color:line.color,width:line.width,tool:line.tool}}));
+      line.sent+=points.length;
+    }
+    return;
+  }
   if(line.queued || line.sent>=line.points.length)return;
   line.queued=true;
   const current=session;
@@ -137,7 +211,7 @@ canvas.onpointerdown=e=>{
   if(stroke||!state||state.phase!=='drawing'||state.drawerId!==session.playerId)return;
   e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
-  stroke={id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,lastSend:0};
+  stroke={id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,frame:0};
   // Wait for touch movement or release before committing a mark. A second
   // fingertip may be starting a pinch, including when the fill tool is selected.
   if(e.pointerType!=='touch'){localInk.set(stroke.id,stroke);paint(stroke);if(tool==='fill')finishStroke();else transmit(stroke);}
@@ -146,14 +220,19 @@ canvas.onpointermove=e=>{
   if(!stroke||e.pointerId!==stroke.pointer||stroke.tool==='fill')return;
   const p=point(e),last=stroke.points.at(-1);
   if(Math.hypot(p.x-last.x,p.y-last.y)<2)return;
-  localInk.set(stroke.id,stroke);
-  stroke.points.push(p);paint({...stroke,points:[last,p]});
-  if(performance.now()-stroke.lastSend>=80){stroke.lastSend=performance.now();transmit(stroke);}
+  if(!localInk.has(stroke.id)){localInk.set(stroke.id,stroke);paint(stroke);}
+  stroke.points.push(p);paint(stroke,stroke.points.length-1);
+  if(!stroke.frame){
+    const line=stroke;
+    line.frame=requestAnimationFrame(()=>{line.frame=0;if(stroke===line)transmit(line)});
+  }
 };
 function finishStroke(e){
   if(!stroke||(e&&e.pointerId!==stroke.pointer))return;
   if(!localInk.has(stroke.id)){localInk.set(stroke.id,stroke);paint(stroke);}
-  stroke.finished=true;transmit(stroke);stroke=null;renderKey='';
+  stroke.finished=true;transmit(stroke);
+  if(state.strokes.at(-1)?.id===stroke.id&&state.strokes.at(-1).points.length===stroke.points.length)localInk.delete(stroke.id);
+  stroke=null;renderKey='';
 }
 canvas.onpointerup=finishStroke;
 function cancelTouch(){if(!stroke)return;if(localInk.has(stroke.id))finishStroke();else stroke=null;}
@@ -166,7 +245,13 @@ $$('[data-color]').forEach(el=>{el.onclick=()=>{color=el.dataset.color;previewCo
 $('#game-toolbar .sizes .container').innerHTML=[4,8,12,20,32,40].map(n=>`<button class="size" data-size="${n}" aria-label="Brush size ${n}"><span style="display:block;border-radius:50%;background:black;width:${n}px;height:${n}px;margin:auto"></span></button>`).join('');$('.size-preview').onclick=()=>$('.sizes .container').classList.toggle('open');$$('[data-size]').forEach(el=>el.onclick=()=>{size=+el.dataset.size;$('.sizes .container').classList.remove('open');$('.size-preview').title=`Brush size ${size}`;$('.size-preview .icon').style.backgroundSize=`${size}px`});
 $('.toolbar-group-tools').innerHTML='<button class="tool selected" data-tool="pen" title="Brush (B)" aria-label="Brush"><img src="/img/pen.gif" alt=""></button><button class="tool" data-tool="fill" title="Fill (F)" aria-label="Fill"><img src="/img/fill.gif" alt=""></button>';
 $('.toolbar-group-actions').innerHTML='<button class="tool" id="undo" title="Undo (U)" aria-label="Undo"><img src="/img/undo.gif" alt=""></button><button class="tool" id="clear" title="Clear canvas (C)" aria-label="Clear canvas"><img src="/img/clear.gif" alt=""></button>';
-$$('[data-tool]').forEach(el=>el.onclick=()=>{tool=el.dataset.tool;$$('[data-tool]').forEach(b=>b.classList.toggle('selected',b===el))});$('#undo').onclick=()=>drawingQueue=drawingQueue.then(()=>action('undo'));$('#clear').onclick=()=>drawingQueue=drawingQueue.then(()=>action('clear'));
+$$('[data-tool]').forEach(el=>el.onclick=()=>{tool=el.dataset.tool;$$('[data-tool]').forEach(b=>b.classList.toggle('selected',b===el))});
+function editCanvas(type){
+  if(window.WebSocket&&stream instanceof WebSocket&&stream.readyState===WebSocket.OPEN)stream.send(JSON.stringify({type}));
+  else drawingQueue=drawingQueue.then(()=>action(type));
+}
+$('#undo').onclick=()=>editCanvas('undo');
+$('#clear').onclick=()=>editCanvas('clear');
 async function vote(value){
   if(votePending||!state||state.phase!=='drawing'||Object.hasOwn(state.likes||{},session.playerId))return;
   votePending=true;
