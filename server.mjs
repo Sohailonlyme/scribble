@@ -7,19 +7,57 @@ const root=fileURLToPath(new URL('./public/',import.meta.url));
 import {createGameEngine,defaults,id} from './game-core.mjs';
 export function createGameServer({tickMs=1000,revealSeconds=5}={}){
  const rooms=new Map();
- const {draw,editCanvas,view,next,choose,reveal,remove,message,action}=createGameEngine({rooms,broadcast,revealSeconds,report:record=>appendFile(new URL('./reports.jsonl',import.meta.url),JSON.stringify(record)+'\n')});
- function broadcast(r,full=false,delta=null){
+ const {mask,visibleTo,clientMessage,draw,editCanvas,view,next,choose,reveal,remove,message,action}=createGameEngine({rooms,broadcast,revealSeconds,report:record=>appendFile(new URL('./reports.jsonl',import.meta.url),JSON.stringify(record)+'\n')});
+ // Serialize shared events once. Only snapshots contain player-specific state.
+ function broadcast(r,full=false,packet=null,eligible=null){
    r.revision=(r.revision||0)+1;
-   const ink=delta&&JSON.stringify({type:'ink',revision:r.revision,stroke:delta});
+   const data=packet&&JSON.stringify({...packet,revision:r.revision});
    for(const player of r.players.values()){
+     if(eligible&&!eligible(player))continue;
      for(const client of player.streams){
-       if(client.send&&ink){client.send(ink);continue;}
+       if(client.writableLength>4*1024*1024){client.destroy();continue;}
+       if(data&&(client.incremental||client.send&&packet.type==='ink')){
+         if(client.send)client.send(data);
+         else client.write(`event: packet\ndata: ${data}\n\n`);
+         continue;
+       }
        const state=view(r,player);
-       if(client.send){
+       if(client.send||client.incremental){
          if(!full&&r.phase!=='choosing')delete state.strokes;
-         client.send(JSON.stringify({type:'state',state}));
-       }else client.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
+         if(client.incremental)delete state.signals;
+       }
+       if(client.send)client.send(JSON.stringify({type:'state',state}));
+       else client.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
      }
+   }
+ }
+ function ink(r,delta){
+   const {id,offset,points}=delta;
+   if(points.length)broadcast(r,false,{type:'ink',stroke:offset?{id,offset,points}:delta});
+ }
+ function speaking(r,p,active){
+   broadcast(r,false,{type:'speaking',id:p.id,active});
+ }
+ async function handleAction(r,p,b){
+   const previous=r.messages.at(-1);
+   const lastSignal=r.signals?.at(-1);
+   const result=await action(r,p,b);
+   if(b.type==='draw'){
+     if(result)ink(r,result);
+     return;
+   }
+   if(b.type==='signal'){
+     const signal=r.signals?.at(-1);
+     if(signal!==lastSignal)broadcast(r,false,{type:'signal',signal},x=>x.id===signal.to);
+   }else if(b.type==='speaking'){
+     speaking(r,p,!!p.speakingAt);
+   }else if(b.type==='chat'&&r.messages.at(-1)?.kind!=='correct'&&r.messages.at(-1)?.kind!=='answer'){
+     const start=previous?r.messages.indexOf(previous)+1:0;
+     for(const item of r.messages.slice(start)){
+       broadcast(r,false,{type:'chat',message:clientMessage(item)},x=>visibleTo(item,x));
+     }
+   }else if(b.type!=='leave'){
+     broadcast(r,['undo','clear'].includes(b.type));
    }
  }
  const sockets=new WebSocketServer({noServer:true,maxPayload:64000});
@@ -37,7 +75,11 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
    let room,player;
    const authTimeout=setTimeout(()=>socket.terminate(),10000);
    const client={
-     send(data){if(socket.readyState===WebSocket.OPEN)socket.send(data);},
+     send(data){
+       if(socket.readyState!==WebSocket.OPEN)return;
+       if(socket.bufferedAmount>4*1024*1024)return socket.terminate();
+       socket.send(data);
+     },
      write(){client.send(JSON.stringify({type:'removed'}));},
      end(){socket.close();}
    };
@@ -55,6 +97,7 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
          if(!member||member.token!==data.token)return socket.close(1008);
          clearTimeout(authTimeout);
          player=member;
+         client.incremental=data.liveVersion===2;
          player.streams.add(client);
          client.send(JSON.stringify({type:'state',state:view(room,player)}));
          return;
@@ -62,7 +105,7 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
        if(room.players.get(player.id)!==player)return socket.close(1008);
        if(data.type==='draw'){
          const delta=draw(room,player,data.stroke);
-         if(delta.points.length)broadcast(room,false,delta);
+         ink(room,delta);
        }else if(data.type==='undo'||data.type==='clear'){
          editCanvas(room,player,data.type);
          broadcast(room,true);
@@ -73,13 +116,36 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
      }
    });
  });
- const timer=setInterval(()=>{for(const r of rooms.values()){for(const p of [...r.players.values()])if(!p.streams.size&&Date.now()-p.lastSeen>60000)remove(r,p);if(['choosing','drawing','reveal'].includes(r.phase)){if(--r.timeLeft<=0){if(r.phase==='choosing')choose(r,r.choices[0]);else if(r.phase==='drawing')reveal(r);else next(r);}}broadcast(r);}},tickMs);timer.unref();
+ const timer=setInterval(()=>{
+   const now=Date.now();
+   for(const r of rooms.values()){
+     for(const p of r.players.values()){
+       if(!p.streams.size&&now-p.lastSeen>60000)remove(r,p);
+       else if(p.speakingAt&&now-p.speakingAt>=3500){
+         p.speakingAt=0;
+         speaking(r,p,false);
+       }
+     }
+     if(!['choosing','drawing','reveal'].includes(r.phase))continue;
+     if(--r.timeLeft>0){
+       broadcast(r,false,{type:'tick',timeLeft:r.timeLeft,mask:mask(r)});
+       continue;
+     }
+     if(r.phase==='choosing')choose(r,r.choices[0]);
+     else if(r.phase==='drawing')reveal(r);
+     else next(r);
+     broadcast(r);
+   }
+ },tickMs);
+ timer.unref();
  async function body(req){let s='';for await(const c of req){s+=c;if(s.length>250000)throw Error('Request too large');}return JSON.parse(s||'{}');}
  const server=http.createServer(async(req,res)=>{const url=new URL(req.url,'http://localhost');const json=(v,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};try{
  if(url.pathname==='/healthz' && (req.method==='GET' || req.method==='HEAD')) return json({ok:true});
  if(req.method==='POST'&&url.pathname==='/api/join'){const b=await body(req);let r=b.room?rooms.get(b.room):!b.private?[...rooms.values()].find(r=>!r.private&&r.players.size<r.settings.slots&&r.settings.language===Number(b.language||0)):null;if(b.room&&!r)return json({error:'Room not found'},404);if(!r){r={id:id(),private:!!b.private,players:new Map(),settings:{...defaults,language:Number(b.language||0)},phase:'lobby',round:1,timeLeft:0,drawerId:null,word:'',choices:[],strokes:[],messages:[],likes:{},banned:new Set()};rooms.set(r.id,r);}if(r.players.size>=r.settings.slots)return json({error:'Room is full'},409);const identity=String(b.clientId||id()).slice(0,100);if(r.banned.has(identity))return json({error:'You are banned from this room'},403);const p={id:id(),token:id(),name:String(b.name||'Player').slice(0,21),avatar:Array.isArray(b.avatar)?b.avatar.slice(0,3):[0,0,0],score:0,guessed:false,streams:new Set(),lastSeen:Date.now(),votes:new Set(),identity};r.players.set(p.id,p);r.hostId??=p.id;message(r,`${p.name} joined the room!`,'join');broadcast(r);return json({playerId:p.id,token:p.token,roomId:r.id,transport:'ws'});}
- if(url.pathname.startsWith('/api/')){const b=req.method==='POST'?await body(req):Object.fromEntries(url.searchParams);const r=rooms.get(b.roomId||b.room);const p=r?.players.get(b.playerId||b.player);if(!p||p.token!==b.token)return json({error:'Session expired'},403);p.lastSeen=Date.now();if(url.pathname==='/api/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});p.streams.add(res);res.write(`event: state\ndata: ${JSON.stringify(view(r,p))}\n\n`);req.on('close',()=>{p.streams.delete(res);p.lastSeen=Date.now();});return;}if(url.pathname==='/api/state')return json(view(r,p));if(url.pathname!=='/api/action')return json({error:'Not found'},404);
- await action(r,p,b);broadcast(r,['draw','undo','clear'].includes(b.type));return json({ok:true});}
+ if(url.pathname.startsWith('/api/')){const b=req.method==='POST'?await body(req):Object.fromEntries(url.searchParams);const r=rooms.get(b.roomId||b.room);const p=r?.players.get(b.playerId||b.player);if(!p||p.token!==b.token)return json({error:'Session expired'},403);p.lastSeen=Date.now();if(url.pathname==='/api/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});res.incremental=b.liveVersion==='2';
+ res.on('error',()=>res.destroy());
+ p.streams.add(res);res.write(`event: state\ndata: ${JSON.stringify(view(r,p))}\n\n`);req.on('close',()=>{p.streams.delete(res);p.lastSeen=Date.now();});return;}if(url.pathname==='/api/state')return json(view(r,p));if(url.pathname!=='/api/action')return json({error:'Not found'},404);
+ await handleAction(r,p,b);return json({ok:true});}
  if(req.method!=='GET')return json({error:'Not found'},404);const path=resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!path.startsWith(root))return json({error:'Forbidden'},403);try{const data=await readFile(path);res.writeHead(200,{'Content-Type':({'.html':'text/html','.js':'text/javascript','.css':'text/css','.gif':'image/gif','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.ogg':'audio/ogg','.ttf':'font/ttf'})[extname(path)]||'application/octet-stream'});res.end(data);}catch{return json({error:'Not found'},404);}
  }catch(e){json({error:e.message},400);}});server.on('upgrade',(req,socket,head)=>{
    if(req.url!=='/api/live')return socket.destroy();

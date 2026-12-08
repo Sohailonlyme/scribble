@@ -40,6 +40,16 @@ await check('lobby chat reaches other player',async()=>{await guest.locator('#ga
 await host.locator('#button-start-game').click();await host.locator('#game-canvas .words .word').first().waitFor({state:'visible'});const word=await host.locator('#game-canvas .words .word').first().innerText();await host.locator('#game-canvas .words .word').first().click();
 await host.waitForFunction(()=>document.querySelector('#game-canvas .overlay-content').style.top==='-100%');
 await check('word hidden from guesser',async()=>{assert.notEqual(await guest.locator('#game-word .word').innerText(),word);assert.equal(await host.locator('#game-word .word').innerText(),word)});
+await check('drawer has highlighted private chat hidden from guessers',async()=>{
+  const input=host.locator('#game-chat input');
+  assert.match(await input.getAttribute('placeholder'),/correct guessers/);
+  await input.fill('Secret drawing chat');
+  await input.press('Enter');
+  const row=host.locator('.chat-content .restricted');
+  await row.waitFor();
+  assert.match(await row.innerText(),/Private.*Alice: Secret drawing chat/i);
+  assert.equal(await guest.locator('body').getByText(/Secret drawing chat/).count(),0);
+});
 await check('live ink reaches the guest before pointer-up with delayed HTTP responses',async()=>{
   await host.route('**/api/action',async route=>{
     const response=await route.fetch();

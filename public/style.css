@@ -42,3 +42,11 @@ html[data-theme=dark] #game-chat .chat-content .disliked{color:#ff7575}
 #game-word .word::after{content:attr(data-lengths);position:absolute;left:100%;top:0;font-size:.54em;white-space:pre}
 #game-canvas .reveal .player-container{max-height:45%;overflow:auto;max-width:95%}
 #game-canvas .reveal .player .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+#game-chat .chat-content p.restricted{background:#eee6ff;color:#543094;border-left:3px solid #9264db}
+.private-label{font-size:.82em;font-weight:800;color:#7441b2}
+.chat-form input.restricted{border-color:#9264db;background:#f6f1ff;color:#482378}
+.chat-form input.restricted::placeholder{color:#704aa6}
+html[data-theme=dark] #game-chat .chat-content p.restricted,html[data-theme=dark] .chat-form input.restricted{background:#382850;color:#e9dbff}
+html[data-theme=dark] .private-label,html[data-theme=dark] .chat-form input.restricted::placeholder{color:#d8bbff}
+@media(min-aspect-ratio:1){#game-players{min-height:0;max-height:100%;overflow-y:auto;contain:size}}

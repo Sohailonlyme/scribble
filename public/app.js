@@ -34,7 +34,7 @@ function connect(fallback=false) {
   keyboard();
   history.replaceState(null,'',`?room=${session.roomId}`);
   const current=session;
-  const query=new URLSearchParams({room:current.roomId,player:current.playerId,token:current.token});
+  const query=new URLSearchParams({room:current.roomId,player:current.playerId,token:current.token,liveVersion:2});
   // Hosted proxies can buffer event streams. One outstanding read at a time
   // also prevents an older canvas snapshot from overtaking a newer one.
   if(current.transport==='poll'||(!current.transport&&!['localhost','127.0.0.1'].includes(location.hostname))) {
@@ -60,13 +60,13 @@ function connect(fallback=false) {
     const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/live');
     stream=socket;
     const timeout=setTimeout(()=>socket.close(),5000);
-    socket.onopen=()=>socket.send(JSON.stringify(current));
+    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2}));
     socket.onmessage=event=>{
       if(stream!==socket)return;
       clearTimeout(timeout);
       const packet=JSON.parse(event.data);
       if(packet.type==='removed')return leave(false);
-      if(packet.type==='ink')return receiveInk(packet);
+      if(!packet.state)return receivePacket(packet);
       if(packet.type==='reset'){localInk.clear();stroke=null;renderKey='';}
       update(packet.state);
     };
@@ -80,6 +80,9 @@ function connect(fallback=false) {
   }
   stream=new EventSource('/api/events?'+query);
   const events=stream;
+  events.addEventListener('packet',e=>{
+    if(current===session&&events===stream)receivePacket(JSON.parse(e.data));
+  });
   events.addEventListener('state',e=>{
     if(current!==session||events!==stream)return;
     update(JSON.parse(e.data));
@@ -102,12 +105,96 @@ for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${i
 $('#button-start-game').onclick=()=>action('start');
 async function copyInvite(){try{await navigator.clipboard.writeText(`${location.origin}/?room=${session.roomId}`);toast('Invite link copied!')}catch{$('#input-invite').select();document.execCommand('copy');toast('Invite link selected')}}
 $('#copy-invite').onclick=copyInvite;$('.link-overlay').onclick=()=>$('.link-overlay').style.display='none';
-$$('.chat-form').forEach(form=>{form.onsubmit=e=>{e.preventDefault();const input=$('input',form);if(input.value.trim()){action('chat',{text:input.value.trim()});input.value='';$('.characters',form).textContent=''}};$('input',form).oninput=e=>{$('.characters',form).textContent=`${e.target.value.length}/100`}});
+$$('.chat-form').forEach(form=>{
+  const input=$('input',form);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const text=input.value.trim();
+    if(!text)return;
+    action('chat',{text,privateTurn:input.dataset.privateTurn});
+    input.value='';
+    $('.characters',form).textContent='';
+  };
+  input.oninput=()=>{$('.characters',form).textContent=`${input.value.length}/100`};
+});
+function setChatAudience(restricted){
+  for(const input of $$('.chat-form input')){
+    const turn=restricted?state.turnId:'';
+    if(input.dataset.privateTurn&&input.dataset.privateTurn!==turn){
+      input.value='';
+      $('.characters',input.form).textContent='';
+    }
+    input.dataset.privateTurn=turn;
+    input.classList.toggle('restricted',restricted);
+    input.placeholder=restricted?'Drawer and correct guessers only':state.phase==='drawing'?'Type your guess here...':'Type a message...';
+  }
+}
 function chatRow(message){
   const {kind,text,author,value}=message;
   const rating=kind==='rating'?(value===-1?' disliked':' liked'):'';
   const body=author?`<strong>${esc(author)}:</strong>${esc(text.slice(author.length+1))}`:esc(text);
-  return `<p class="${esc(kind)}${rating}">${body}</p>`;
+  const label=message.restricted?'<span class="private-label">Private</span> ':'';
+  return `<p data-id="${esc(message.id)}" class="${esc(kind)}${rating}${label?' restricted':''}">${label}${body}</p>`;
+}
+function renderChat(previousId){
+  const chat=$('#game-chat .chat-content');
+  const msgs=state.messages.filter(m=>!muted.has(m.playerId));
+  const key=msgs.map(m=>m.id).join(',');
+  if(chat.dataset.key===key)return;
+  const atBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<60;
+  const last=msgs.at(-1);
+  if(chat.children.length===100&&chat.firstElementChild.dataset.id!==msgs[0]?.id)chat.firstElementChild.remove();
+  if(last&&chat.children.length===msgs.length-1&&chat.lastElementChild?.dataset.id===msgs.at(-2)?.id){
+    chat.insertAdjacentHTML('beforeend',chatRow(last));
+  }else chat.innerHTML=msgs.map(chatRow).join('');
+  chat.dataset.key=key;
+  if(atBottom)chat.scrollTop=chat.scrollHeight;
+  const bubbles=$('.bubbles');
+  if(state.phase==='reveal'||last?.restricted)bubbles.replaceChildren();
+  else if(previousId&&last&&last.id!==previousId&&prefs.bubbles!==2&&!(prefs.bubbles===1&&state.drawerId===session.playerId)){
+    bubbles.innerHTML=`<p>${esc(last.text)}</p>`;
+    clearTimeout(renderChat.timer);
+    renderChat.timer=setTimeout(()=>bubbles.replaceChildren(),2500);
+  }
+}
+function receivePacket(packet){
+  if(!state||packet.revision<=state.revision)return;
+  if(packet.type==='ink')return receiveInk(packet);
+  state.revision=packet.revision;
+  switch(packet.type){
+    case 'tick':
+      state.timeLeft=packet.timeLeft;
+      $('#game-clock .text').textContent=state.timeLeft;
+      if(state.phase==='drawing'&&state.timeLeft<=5)sound('tick');
+      if(!state.word&&state.mask!==packet.mask)$('#game-word .word').textContent=packet.mask;
+      state.mask=packet.mask;
+      break;
+    case 'chat':{
+      const previous=state.messages.at(-1)?.id;
+      state.messages.push(packet.message);
+      if(state.messages.length>100)state.messages.shift();
+      renderChat(previous);
+      break;
+    }
+    case 'signal':
+      voice.update({...state,signals:[packet.signal]},session.playerId);
+      break;
+    case 'speaking':{
+      const player=state.players.find(p=>p.id===packet.id);
+      if(!player||player.speaking===packet.active)return;
+      player.speaking=packet.active;
+      renderPlayers();
+      break;
+    }
+  }
+}
+function renderPlayers(){
+const me=session.playerId;
+const list=$('#game-players .players-list');
+const rosterKey=JSON.stringify([state.players.map(p=>[p.id,p.name,p.avatar,p.guessed,p.score,p.speaking,p.voice]),state.phase,state.drawerId,state.hostId,[...muted]]);
+if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state.players.map((p,i)=>`<div class="player ${i%2?'odd':''} ${p.guessed&&state.phase==='drawing'?'guessed':''} ${p.speaking?'speaking':''}" data-player="${esc(p.id)}" role="button" tabindex="0"><div class="player-background"></div><div class="player-rank">#${1+state.players.filter(o=>o.score>p.score).length}</div><div class="player-info"><div class="player-name ${p.id===me?'me':''}">${esc(p.name)}${p.id===me?' (You)':''}</div>${p.speaking?'<span class="voice-bars" aria-label="Speaking"><i></i><i></i><i></i></span>':''}<div class="player-score">${p.score} points</div></div><div class="player-avatar-container">${avatarHTML(p.avatar,p.id===state.hostId)}${p.id===state.drawerId&&state.phase==='drawing'?'<img class="drawing-pen" src="/img/pen.gif" alt="Drawing">':''}</div>${muted.has(p.id)?'<span class="muted-badge">Muted</span>':''}</div>`).join('');
+$$('[data-player]').forEach(el=>{el.onclick=()=>playerModal(el.dataset.player);el.onkeydown=e=>{if(e.key==='Enter')el.click()}});
+}
 }
 function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;const snapshot=!!next.strokes;next.strokes??=previous?.strokes||[];state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase){votePending=false;if(state.phase!=='drawing')localInk.clear();if(state.phase==='choosing'||state.phase==='lobby'){canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
 if(previous && state.players.length!==previous.players.length)sound(state.players.length>previous.players.length?'join':'leave');
@@ -119,12 +206,9 @@ $('#game-clock .text').textContent=state.timeLeft??0;$('#game-round .text').text
 $('#game-word .description').textContent=state.phase==='lobby'?'WAITING':isDrawer&&state.phase==='drawing'?'DRAW THIS':'GUESS THIS';$('#game-word .word').textContent=state.phase==='lobby'?'':(state.word||state.mask||'');
 const wordLabel=$('#game-word .word');
 wordLabel.dataset.lengths=wordLabel.textContent.split(/[\s-]+/).filter(Boolean).map(part=>part.length).join(' ');
-const list=$('#game-players .players-list');
-const rosterKey=JSON.stringify([state.players.map(p=>[p.id,p.name,p.avatar,p.guessed,p.score,p.speaking,p.voice]),state.phase,state.drawerId,state.hostId,[...muted]]);
-if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state.players.map((p,i)=>`<div class="player ${i%2?'odd':''} ${p.guessed&&state.phase==='drawing'?'guessed':''} ${p.speaking?'speaking':''}" data-player="${esc(p.id)}" role="button" tabindex="0"><div class="player-background"></div><div class="player-rank">#${1+state.players.filter(o=>o.score>p.score).length}</div><div class="player-info"><div class="player-name ${p.id===me?'me':''}">${esc(p.name)}${p.id===me?' (You)':''}</div>${p.speaking?'<span class="voice-bars" aria-label="Speaking"><i></i><i></i><i></i></span>':''}<div class="player-score">${p.score} points</div></div><div class="player-avatar-container">${avatarHTML(p.avatar,p.id===state.hostId)}${p.id===state.drawerId&&state.phase==='drawing'?'<img class="drawing-pen" src="/img/pen.gif" alt="Drawing">':''}</div>${muted.has(p.id)?'<span class="muted-badge">Muted</span>':''}</div>`).join('');
-$$('[data-player]').forEach(el=>{el.onclick=()=>playerModal(el.dataset.player);el.onkeydown=e=>{if(e.key==='Enter')el.click()}});
-}
-const chat=$('#game-chat .chat-content'),atBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<60;const msgs=state.messages.filter(m=>!muted.has(m.playerId));const msgkey=msgs.map(m=>m.id).join(',');if(chat.dataset.key!==msgkey){chat.innerHTML=msgs.map(chatRow).join('');chat.dataset.key=msgkey;if(atBottom)chat.scrollTop=chat.scrollHeight;if(state.phase==='reveal')$('.bubbles').replaceChildren();else if(prefs.bubbles!==2&&!(prefs.bubbles===1&&isDrawer)&&previous){const last=msgs.at(-1);if(last&&last.id!==previous.messages.at(-1)?.id){$('.bubbles').innerHTML=`<p>${esc(last.text)}</p>`;setTimeout(()=>$('.bubbles').replaceChildren(),2500)}}}
+renderPlayers();
+setChatAudience(state.phase==='drawing'&&(isDrawer||state.players.find(p=>p.id===me)?.guessed));
+renderChat(previous?.messages.at(-1)?.id);
 for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.disabled=!host;if(document.activeElement!==el){if(el.type==='checkbox')el.checked=!!state.settings[key];else if(key==='language'){el.value=state.settings.language}else el.value=state.settings[key]??''}}
 $('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=!host;$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
 const overlay=$('#game-canvas .overlay'),content=$('#game-canvas .overlay-content');const show=state.phase!=='drawing';overlay.classList.toggle('show',show);content.style.top=show?'0':'-100%';
@@ -173,7 +257,7 @@ function receiveInk({stroke:part,revision}){
     line={...part,points:[]};
     state.strokes.push(line);
   }
-  if(line?.id!==part.id||line.points.length!==part.offset)return stream.close();
+  if(line?.id!==part.id||line.points.length!==part.offset)return connect(true);
   line.points.push(...part.points);
   const local=localInk.get(part.id);
   if(local){
