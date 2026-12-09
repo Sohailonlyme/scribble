@@ -1,4 +1,5 @@
 import './mobile.js';
+import {encodeInk,decodeInk} from './ink.js';
 import {createRoomVoice} from './voice.js';
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -26,7 +27,20 @@ function toast(text){let el=$('#toast');if(!el){el=document.createElement('div')
 async function api(path,data){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error||'Request failed'),{status:response.status});return result}
 async function action(type,data={}){if(!session)return;try{return await api('/api/action',{...session,type,...data})}catch(e){toast(e.message)}}
 async function join(isPrivate=false){const name=$('.input-name').value.trim()||'Player';store.set('name',name);store.set('language',$('.container-name-lang select').value);$('#load').style.display='block';try{session=await api('/api/join',{name,avatar,private:isPrivate,room:isPrivate?undefined:new URLSearchParams(location.search).get('room'),language:+$('.container-name-lang select').value,clientId:store.get('clientId',null)||(()=>{const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');store.set('clientId',id);return id})()});sessionStorage.setItem('skribblSession',JSON.stringify(session));connect();}catch(e){toast(e.message)}finally{$('#load').style.display='none'}}
-function connect(fallback=false) {
+let awaitingSnapshot=false;
+function resumeInk(){
+  awaitingSnapshot=false;
+  for(const [id,line] of localInk){
+    if(line.turnId!==state.turnId||state.phase!=='drawing'||state.drawerId!==session.playerId){
+      localInk.delete(id);
+      if(stroke===line)stroke=null;
+      continue;
+    }
+    line.sent=state.strokes.find(s=>s.id===id)?.points.length||0;
+    transmit(line);
+  }
+}
+function connect(fallback=false,attempt=0) {
   stream?.close();
   $('#home').style.display='none';
   $('#game').style.display='flex';
@@ -34,6 +48,7 @@ function connect(fallback=false) {
   keyboard();
   history.replaceState(null,'',`?room=${session.roomId}`);
   const current=session;
+  awaitingSnapshot=current.transport==='ws';
   const query=new URLSearchParams({room:current.roomId,player:current.playerId,token:current.token,liveVersion:2});
   // Hosted proxies can buffer event streams. One outstanding read at a time
   // also prevents an older canvas snapshot from overtaking a newer one.
@@ -59,22 +74,38 @@ function connect(fallback=false) {
   if(!fallback&&current.transport==='ws'&&window.WebSocket){
     const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/live');
     stream=socket;
-    const timeout=setTimeout(()=>socket.close(),5000);
-    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2}));
+    socket.binaryType='arraybuffer';
+    let ready=false;
+    const timeout=setTimeout(()=>socket.close(),10000);
+    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2,inkVersion:1}));
     socket.onmessage=event=>{
       if(stream!==socket)return;
       clearTimeout(timeout);
+      if(event.data instanceof ArrayBuffer){
+        const {revision,offset,points}=decodeInk(new DataView(event.data));
+        return receiveInk({revision,stroke:{id:state?.strokes.at(-1)?.id,offset,points}});
+      }
       const packet=JSON.parse(event.data);
       if(packet.type==='removed')return leave(false);
       if(!packet.state)return receivePacket(packet);
       if(packet.type==='reset'){localInk.clear();stroke=null;renderKey='';}
+      if(!ready&&state?.turnId!==packet.state.turnId){localInk.clear();stroke=null;renderKey='';}
       update(packet.state);
+      if(!ready&&session===current){
+        ready=true;
+        socket.packed=packet.inkVersion===1;
+        resumeInk();
+      }
     };
     socket.onclose=event=>{
       clearTimeout(timeout);
       if(stream!==socket||session!==current)return;
       if(event.code===1008)return leave(false);
-      connect(true);
+      awaitingSnapshot=true;
+      const failures=ready?0:attempt+1;
+      setTimeout(()=>{
+        if(stream===socket&&session===current)connect(failures>=3,failures);
+      },Math.min(2000,200*2**failures));
     };
     return;
   }
@@ -86,18 +117,12 @@ function connect(fallback=false) {
   events.addEventListener('state',e=>{
     if(current!==session||events!==stream)return;
     update(JSON.parse(e.data));
-    if(fallback){
-      fallback=false;
-      for(const line of localInk.values()){
-        line.sent=state.strokes.find(s=>s.id===line.id)?.points.length||0;
-        transmit(line);
-      }
-    }
+    if(awaitingSnapshot)resumeInk();
   });
   stream.addEventListener('feedback',e=>toast(JSON.parse(e.data).text));
   stream.addEventListener('removed',()=>{if(current===session)leave(false)});
 }
-function leave(notify=true){voice.reset();localInk.clear();stroke=null;votePending=false;if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
+function leave(notify=true){chatQueue=Promise.resolve();voice.reset();localInk.clear();stroke=null;votePending=false;if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
 $('.button-play').onclick=()=>join(false);$('.button-create').onclick=()=>join(true);$('.input-name').onkeydown=e=>{if(e.key==='Enter')join(false)};
 $('#game-logo a').onclick=e=>{e.preventDefault();leave()};
 const settingMap={slots:'slots',language:'language',drawtime:'drawtime',rounds:'rounds',mode:'mode',wordcount:'wordcount',hints:'hints',customwords:'customwords',customwordsonly:'customOnly'};
@@ -105,13 +130,31 @@ for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${i
 $('#button-start-game').onclick=()=>action('start');
 async function copyInvite(){try{await navigator.clipboard.writeText(`${location.origin}/?room=${session.roomId}`);toast('Invite link copied!')}catch{$('#input-invite').select();document.execCommand('copy');toast('Invite link selected')}}
 $('#copy-invite').onclick=copyInvite;$('.link-overlay').onclick=()=>$('.link-overlay').style.display='none';
+let chatQueue=Promise.resolve();
+function sendChat(text,privateTurn){
+  const current=session;
+  const turn=state?.turnId;
+  const phase=state?.phase;
+  const payload={...current,type:'chat',text,privateTurn,chatPhase:phase,turnId:turn,actionId:crypto.randomUUID?.()||String(Math.random())};
+  chatQueue=chatQueue.then(async()=>{
+    let delay=150;
+    while(session===current&&state?.turnId===turn&&state.phase===phase){
+      try{await api('/api/action',payload);return;}
+      catch(error){
+        if(error.status&&error.status!==429&&error.status<500){toast(error.message);return;}
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        delay=Math.min(1500,delay*2);
+      }
+    }
+  });
+}
 $$('.chat-form').forEach(form=>{
   const input=$('input',form);
   form.onsubmit=e=>{
     e.preventDefault();
     const text=input.value.trim();
     if(!text)return;
-    action('chat',{text,privateTurn:input.dataset.privateTurn});
+    sendChat(text,input.dataset.privateTurn);
     input.value='';
     $('.characters',form).textContent='';
   };
@@ -196,7 +239,7 @@ if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state
 $$('[data-player]').forEach(el=>{el.onclick=()=>playerModal(el.dataset.player);el.onkeydown=e=>{if(e.key==='Enter')el.click()}});
 }
 }
-function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;const snapshot=!!next.strokes;next.strokes??=previous?.strokes||[];state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase){votePending=false;if(state.phase!=='drawing')localInk.clear();if(state.phase==='choosing'||state.phase==='lobby'){canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
+function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;const snapshot=!!next.strokes;next.strokes??=previous?.strokes||[];state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase||previous?.turnId!==state.turnId){votePending=false;if(state.phase!=='drawing')localInk.clear();if(state.phase==='choosing'||state.phase==='lobby'){canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
 if(previous && state.players.length!==previous.players.length)sound(state.players.length>previous.players.length?'join':'leave');
 if(previous && state.phase==='drawing' && state.timeLeft<=5 && state.timeLeft!==previous.timeLeft)sound('tick');
 if(previous && state.phase==='drawing' && state.players.some(p=>p.guessed&&!previous.players.find(q=>q.id===p.id)?.guessed))sound('playerGuessed');
@@ -269,14 +312,37 @@ function receiveInk({stroke:part,revision}){
     if(local.finished&&line.points.length===local.points.length)localInk.delete(part.id);
   }else paint(line,part.offset);
 }
-function transmit(line) {
-  if(window.WebSocket&&stream instanceof WebSocket&&stream.readyState===WebSocket.OPEN){
+let inkTimer=0;
+function flushInk(force=false){
+  clearTimeout(inkTimer);
+  inkTimer=0;
+  const socket=stream;
+  if(awaitingSnapshot||!window.WebSocket||!(socket instanceof WebSocket)||socket.readyState!==WebSocket.OPEN)return;
+  for(const line of localInk.values()){
     while(line.sent<line.points.length){
+      // Leave points in the stroke while the radio drains. The next frame
+      // then carries a batch instead of adding more tiny frames to the queue.
+      if(!force&&socket.bufferedAmount>4096){
+        inkTimer=setTimeout(flushInk,24);
+        return;
+      }
       const offset=line.sent;
       const points=line.points.slice(offset,offset+300);
-      stream.send(JSON.stringify({type:'draw',stroke:{id:line.id,offset,points,color:line.color,width:line.width,tool:line.tool}}));
+      if(offset&&socket.packed&&socket.strokeId===line.id){
+        socket.send(encodeInk(offset,points));
+      }else{
+        socket.send(JSON.stringify({type:'draw',turnId:line.turnId,
+          stroke:{id:line.id,offset,points,color:line.color,width:line.width,tool:line.tool}}));
+        socket.strokeId=line.id;
+      }
       line.sent+=points.length;
     }
+  }
+}
+function transmit(line) {
+  if(awaitingSnapshot)return;
+  if(window.WebSocket&&stream instanceof WebSocket){
+    flushInk();
     return;
   }
   if(line.queued || line.sent>=line.points.length)return;
@@ -300,7 +366,7 @@ canvas.onpointerdown=e=>{
   if(stroke||!state||state.phase!=='drawing'||state.drawerId!==session.playerId)return;
   e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
-  stroke={id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,frame:0};
+  stroke={turnId:state.turnId,id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,frame:0};
   // Wait for touch movement or release before committing a mark. A second
   // fingertip may be starting a pinch, including when the fill tool is selected.
   if(e.pointerType!=='touch'){localInk.set(stroke.id,stroke);paint(stroke);if(tool==='fill')finishStroke();else transmit(stroke);}
@@ -311,9 +377,12 @@ canvas.onpointermove=e=>{
   if(Math.hypot(p.x-last.x,p.y-last.y)<2)return;
   if(!localInk.has(stroke.id)){localInk.set(stroke.id,stroke);paint(stroke);}
   stroke.points.push(p);paint(stroke,stroke.points.length-1);
-  if(!stroke.frame){
+  if(!stroke.frame&&performance.now()-(stroke.lastFlush||0)>=16){
+    stroke.lastFlush=performance.now();
+    transmit(stroke);
+  }else if(!stroke.frame){
     const line=stroke;
-    line.frame=requestAnimationFrame(()=>{line.frame=0;if(stroke===line)transmit(line)});
+    line.frame=requestAnimationFrame(()=>{line.frame=0;if(stroke===line){line.lastFlush=performance.now();transmit(line)}});
   }
 };
 function finishStroke(e){
@@ -336,7 +405,11 @@ $('.toolbar-group-tools').innerHTML='<button class="tool selected" data-tool="pe
 $('.toolbar-group-actions').innerHTML='<button class="tool" id="undo" title="Undo (U)" aria-label="Undo"><img src="/img/undo.gif" alt=""></button><button class="tool" id="clear" title="Clear canvas (C)" aria-label="Clear canvas"><img src="/img/clear.gif" alt=""></button>';
 $$('[data-tool]').forEach(el=>el.onclick=()=>{tool=el.dataset.tool;$$('[data-tool]').forEach(b=>b.classList.toggle('selected',b===el))});
 function editCanvas(type){
-  if(window.WebSocket&&stream instanceof WebSocket&&stream.readyState===WebSocket.OPEN)stream.send(JSON.stringify({type}));
+  if(awaitingSnapshot)return;
+  if(window.WebSocket&&stream instanceof WebSocket&&stream.readyState===WebSocket.OPEN){
+    flushInk(true);
+    stream.send(JSON.stringify({type}));
+  }
   else drawingQueue=drawingQueue.then(()=>action(type));
 }
 $('#undo').onclick=()=>editCanvas('undo');

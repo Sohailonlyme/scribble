@@ -79,11 +79,15 @@ async function applyAction(r,p,b){
  case 'chat':{
    const text=String(b.text||'').trim().slice(0,100);
    if(!text)break;
+   if(b.chatPhase&&(b.chatPhase!==r.phase||b.turnId!==r.turnId))break;
+   // Allow a burst of guesses, then pace sustained senders independently.
+   const now=Date.now();
+   const nextChat=Math.max(now,p.lastChat||0);
+   if(nextChat-now>=2000)throw Object.assign(Error('Chat queue busy'),{status:429});
+   p.lastChat=nextChat+125;
    const drawing=r.phase==='drawing';
    const restricted=(r.phase==='choosing'&&drawer)||(drawing&&(drawer||p.guessed));
    if(b.privateTurn&&(!restricted||b.privateTurn!==r.turnId))throw Error('That private turn has ended');
-   if(p.lastChat&&Date.now()-p.lastChat<300)throw Error('Please slow down');
-   p.lastChat=Date.now();
    if(restricted){
      const audience=[...r.players.values()].filter(x=>x.id===r.drawerId||x.guessed).map(x=>x.id);
      message(r,`${p.name}: ${text}`,'chat',p.id,{author:p.name,restricted:true,privateTurn:r.turnId,audience});

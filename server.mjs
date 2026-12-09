@@ -1,4 +1,5 @@
 import {WebSocketServer,WebSocket} from 'ws';
+import {encodeInk,decodeInk} from './public/ink.js';
 import http from 'node:http';
 import {readFile,appendFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
@@ -11,14 +12,20 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
  // Serialize shared events once. Only snapshots contain player-specific state.
  function broadcast(r,full=false,packet=null,eligible=null){
    r.revision=(r.revision||0)+1;
-   const data=packet&&JSON.stringify({...packet,revision:r.revision});
+   let data,packed;
+   const wireText=()=>data??=JSON.stringify({...packet,revision:r.revision});
+   const part=packet?.type==='ink'&&packet.stroke;
+   const packable=part?.offset>0&&part.points.every(p=>Number.isInteger(p.x)&&Number.isInteger(p.y));
    for(const player of r.players.values()){
      if(eligible&&!eligible(player))continue;
      for(const client of player.streams){
        if(client.writableLength>4*1024*1024){client.destroy();continue;}
-       if(data&&(client.incremental||client.send&&packet.type==='ink')){
-         if(client.send)client.send(data);
-         else client.write(`event: packet\ndata: ${data}\n\n`);
+       if(packet&&(client.incremental||client.send&&packet.type==='ink')){
+         if(client.packed&&packable){
+           packed??=encodeInk(part.offset,part.points,r.revision);
+           client.send(packed);
+         }else if(client.send)client.send(wireText());
+         else client.write(`event: packet\ndata: ${wireText()}\n\n`);
          continue;
        }
        const state=view(r,player);
@@ -72,7 +79,7 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
  sockets.on('connection',socket=>{
    socket.alive=true;
    socket.on('pong',()=>{socket.alive=true;});
-   let room,player;
+   let room,player,activeStroke,activeTurn;
    const authTimeout=setTimeout(()=>socket.terminate(),10000);
    const client={
      send(data){
@@ -88,8 +95,16 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
      clearTimeout(authTimeout);
      if(player){player.streams.delete(client);player.lastSeen=Date.now();}
    });
-   socket.on('message',raw=>{
+   socket.on('message',(raw,binary)=>{
      try{
+       if(binary){
+         if(!player||!client.packed||room.players.get(player.id)!==player||activeTurn!==room.turnId||room.strokes.at(-1)!==activeStroke)throw Error('Stroke expired');
+         const {offset,points}=decodeInk(new DataView(raw.buffer,raw.byteOffset,raw.byteLength));
+         if(!offset||!activeStroke||activeStroke.tool==='fill')throw Error('Invalid continuation');
+         const {id,color,width,tool}=activeStroke;
+         ink(room,draw(room,player,{id,color,width,tool,offset,points}));
+         return;
+       }
        const data=JSON.parse(raw);
        if(!player){
          room=rooms.get(data.roomId);
@@ -97,14 +112,18 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
          if(!member||member.token!==data.token)return socket.close(1008);
          clearTimeout(authTimeout);
          player=member;
+         client.packed=data.inkVersion===1;
          client.incremental=data.liveVersion===2;
          player.streams.add(client);
-         client.send(JSON.stringify({type:'state',state:view(room,player)}));
+         client.send(JSON.stringify({type:'state',state:view(room,player),inkVersion:client.packed?1:0}));
          return;
        }
        if(room.players.get(player.id)!==player)return socket.close(1008);
        if(data.type==='draw'){
+         if(data.turnId&&data.turnId!==room.turnId)throw Error('Turn expired');
          const delta=draw(room,player,data.stroke);
+         activeStroke=room.strokes.at(-1);
+         activeTurn=room.turnId;
          ink(room,delta);
        }else if(data.type==='undo'||data.type==='clear'){
          editCanvas(room,player,data.type);
@@ -145,7 +164,7 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
  p.streams.add(res);res.write(`event: state\ndata: ${JSON.stringify(view(r,p))}\n\n`);req.on('close',()=>{p.streams.delete(res);p.lastSeen=Date.now();});return;}if(url.pathname==='/api/state')return json(view(r,p));if(url.pathname!=='/api/action')return json({error:'Not found'},404);
  await handleAction(r,p,b);return json({ok:true});}
  if(req.method!=='GET')return json({error:'Not found'},404);const path=resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!path.startsWith(root))return json({error:'Forbidden'},403);try{const data=await readFile(path);res.writeHead(200,{'Content-Type':({'.html':'text/html','.js':'text/javascript','.css':'text/css','.gif':'image/gif','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.ogg':'audio/ogg','.ttf':'font/ttf'})[extname(path)]||'application/octet-stream'});res.end(data);}catch{return json({error:'Not found'},404);}
- }catch(e){json({error:e.message},400);}});server.on('upgrade',(req,socket,head)=>{
+ }catch(e){json({error:e.message},e.status||400);}});server.on('upgrade',(req,socket,head)=>{
    if(req.url!=='/api/live')return socket.destroy();
    sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws));
  });

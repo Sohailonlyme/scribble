@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createGameServer} from '../server.mjs';
+import {encodeInk,decodeInk} from '../public/ink.js';
 import {WebSocket} from 'ws';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -21,8 +22,8 @@ async function join(i){
   const socket=new WebSocket(base.replace(/^http/,'ws')+'/api/live');
   const player={session,socket,ink:0,leak:false,seen:false};
   players[i]=player;
-  socket.on('message',raw=>{
-    const packet=JSON.parse(raw);
+  socket.on('message',(raw,binary)=>{
+    const packet=binary?{type:'ink',stroke:decodeInk(new DataView(raw.buffer,raw.byteOffset,raw.byteLength))}:JSON.parse(raw);
     if(measuring)bytes+=raw.length;
     if(raw.includes('secret-test'))player.seen=true;
     if(i>1&&player.seen)player.leak=true;
@@ -33,7 +34,7 @@ async function join(i){
     if(packet.state)player.state=packet.state;
   });
   await once(socket,'open');
-  socket.send(JSON.stringify({...session,liveVersion:2}));
+  socket.send(JSON.stringify({...session,liveVersion:2,inkVersion:1}));
   await once(socket,'message');
 }
 try{
@@ -46,7 +47,7 @@ try{
   await act(0,'choose',{word});
   await act(0,'chat',{text:'secret-test'});
   await act(1,'chat',{text:word});
-  await delay(350);
+  await act(0,'chat',{text:'fast second message'});
   await act(1,'chat',{text:'secret-test reply'});
   const snapshot=async i=>{
     const params=new URLSearchParams(players[i].session);
@@ -54,7 +55,7 @@ try{
   };
   const [artist,solved,unsolved]=await Promise.all([0,1,2].map(snapshot));
   for(const state of [artist,solved]){
-    assert.equal(state.messages.filter(m=>m.restricted).length,2);
+    assert.equal(state.messages.filter(m=>m.restricted).length,3);
     assert.ok(state.messages.every(m=>!m.audience));
   }
   assert.ok(!JSON.stringify(unsolved).includes('secret-test'));
@@ -63,7 +64,7 @@ try{
   const chats=[];
   for(let i=0;i<300;i++){
     sent.push(performance.now());
-    players[0].socket.send(JSON.stringify({type:'draw',stroke:{id:'load',offset:i,points:[{x:i,y:50}],width:4,color:'#000000'}}));
+    players[0].socket.send(i?encodeInk(i,[{x:i,y:50}]):JSON.stringify({type:'draw',stroke:{id:'load',offset:i,points:[{x:i,y:50}],width:4,color:'#000000'}}));
     if(i%10===0)chats.push(act(2+(i/10)%10,'chat',{text:'guess '+i}));
     await delay(16);
   }

@@ -30,6 +30,6 @@ export default {async fetch(request,env,ctx){const url=new URL(request.url);try{
  if(url.pathname==='/api/state'){const result=await readState(env.DB,b);return json(result,result.status||200);}
  if(url.pathname==='/api/action'&&request.method==='POST'){const result=await authTransaction(env.DB,b,async(r,p,e)=>{await e.action(r,p,b);return {ok:true};});return json(result,result.status||200);}
  return json({error:'Not found'},404);
- }catch(error){return json({error:error.message},400);}}};
+ }catch(error){return json({error:error.message},error.status||400);}}};
 // Asset table is supplied by the deterministic build; source can be tested without it.
 function serveAsset(path,request){if(!['GET','HEAD'].includes(request.method))return new Response('Method not allowed',{status:405});const assets=globalThis.__SKRIBBL_ASSETS__||{};let key=decodeURIComponent(path);if(key==='/')key='/index.html';const asset=assets[key];if(!asset)return new Response('Not found',{status:404});const data=Uint8Array.from(atob(asset.data),c=>c.charCodeAt(0));return new Response(request.method==='HEAD'?null:data,{headers:{'Content-Type':asset.type,'Cache-Control':key.endsWith('.html')?'no-cache':'public, max-age=3600','X-Content-Type-Options':'nosniff'}});}
