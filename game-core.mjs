@@ -16,7 +16,19 @@ export function createGameEngine({rooms,broadcast=()=>{},revealSeconds=5,report=
  function clientMessage({audience,privateTurn,...item}){return item;}
  function view(r,p){return {id:r.id,revision:r.revision||0,private:r.private,hostId:r.hostId,players:[...r.players.values()].map(({token,streams,lastSeen,votes,identity,lastChat,speakingAt,...x})=>({...x,speaking:!!x.voice&&Date.now()-(speakingAt||0)<3500})),settings:r.settings,phase:r.phase,reason:r.reason,drawerId:r.drawerId,round:r.round,timeLeft:r.timeLeft,word:r.phase==='reveal'||r.phase==='results'||r.drawerId===p.id?r.word:'',mask:mask(r),turnId:r.turnId,choices:r.phase==='choosing'&&p.id===r.drawerId?r.choices:[],strokes:r.strokes,messages:r.messages.filter(m=>visibleTo(m,p)).map(clientMessage),likes:r.likes,signals:(r.signals||[]).filter(s=>s.to===p.id&&s.at>Date.now()-30000).map(({to,at,...s})=>s)};}
  function reveal(r,reason='Time is up!'){r.reason=reason;r.phase='reveal';r.timeLeft=revealSeconds;message(r,`The word was '${r.word}'`,'answer');}
- function next(r){const ids=[...r.players.keys()];if(!ids.length)return;let idx=ids.indexOf(r.drawerId)+1;if(idx>=ids.length){idx=0;r.round++;}if(r.round>r.settings.rounds){r.phase='results';r.timeLeft=0;message(r,'Game finished!');return;}r.drawerId=ids[idx];r.phase='choosing';r.turnId=id();r.pointCount=0;r.timeLeft=15;r.word='';r.strokes=[];r.likes={};r.reason='';for(const p of r.players.values()){p.guessed=false;p.gain=0;}const words=wordsForLanguage(r.settings.language);const custom=r.settings.customwords.split(',').map(s=>s.trim()).filter(s=>s.length&&s.length<=32);let pool=r.settings.customOnly?custom:[...words,...custom];if(!pool.length)pool=words;pool=[...pool].sort(()=>Math.random()-.5);r.choices=pool.slice(0,r.settings.wordcount).map(w=>Number(r.settings.mode)===2?w+' '+pool[Math.floor(Math.random()*pool.length)]:w);}
+ function advancePhase(r){
+   if(r.phase==='choosing')return choose(r,r.choices[0]);
+   if(r.phase==='drawing')return reveal(r);
+   if(r.phase==='reveal')return next(r);
+   if(r.phase!=='results')return;
+   Object.assign(r,{phase:'lobby',drawerId:null,round:1,timeLeft:0,turnId:null,
+     word:'',choices:[],strokes:[],pointCount:0,likes:{},reason:''});
+   for(const player of r.players.values()){
+     Object.assign(player,{score:0,gain:0,guessed:false});
+   }
+   message(r,'Back in the lobby. Waiting for the host to start.');
+ }
+ function next(r){const ids=[...r.players.keys()];if(!ids.length)return;let idx=ids.indexOf(r.drawerId)+1;if(idx>=ids.length){idx=0;r.round++;}if(r.round>r.settings.rounds){r.phase='results';r.round=r.settings.rounds;r.timeLeft=4;message(r,'Game finished!');return;}r.drawerId=ids[idx];r.phase='choosing';r.turnId=id();r.pointCount=0;r.timeLeft=15;r.word='';r.strokes=[];r.likes={};r.reason='';for(const p of r.players.values()){p.guessed=false;p.gain=0;}const words=wordsForLanguage(r.settings.language);const custom=r.settings.customwords.split(',').map(s=>s.trim()).filter(s=>s.length&&s.length<=32);let pool=r.settings.customOnly?custom:[...words,...custom];if(!pool.length)pool=words;pool=[...pool].sort(()=>Math.random()-.5);r.choices=pool.slice(0,r.settings.wordcount).map(w=>Number(r.settings.mode)===2?w+' '+pool[Math.floor(Math.random()*pool.length)]:w);}
  function choose(r,word){r.word=word;r.phase='drawing';r.timeLeft=r.settings.drawtime;message(r,`${r.players.get(r.drawerId)?.name} is drawing now!`,'drawing');}
  function remove(r,p){for(const s of p.streams){s.write('event: removed\ndata: {}\n\n');s.end();}r.players.delete(p.id);r.signals=(r.signals||[]).filter(s=>s.to!==p.id&&s.from!==p.id);message(r,`${p.name} left.`,'leave');if(r.hostId===p.id)r.hostId=r.players.keys().next().value;if(!r.players.size){rooms.delete(r.id);return;}if(r.drawerId===p.id&&['choosing','drawing'].includes(r.phase))reveal(r,'The drawer left!');broadcast(r);}
 
@@ -60,7 +72,7 @@ async function applyAction(r,p,b){
  case 'voice':p.voice=!!b.enabled;p.speakingAt=0;if(!p.voice)r.signals=(r.signals||[]).filter(s=>s.from!==p.id&&s.to!==p.id);break;
  case 'signal':{const target=r.players.get(b.targetId);if(!p.voice||!target?.voice||target.id===p.id)throw Error('Both peers must enable voice');const signal={id:id(),from:p.id,to:target.id,at:Date.now()};if(b.description){if(!['offer','answer'].includes(b.description.type)||typeof b.description.sdp!=='string'||b.description.sdp.length>30000)throw Error('Invalid session description');signal.description={type:b.description.type,sdp:b.description.sdp};}if(b.candidate){const c=b.candidate;if(typeof c.candidate!=='string'||c.candidate.length>2000)throw Error('Invalid candidate');signal.candidate={candidate:c.candidate,sdpMid:typeof c.sdpMid==='string'?c.sdpMid.slice(0,100):null,sdpMLineIndex:Number.isInteger(c.sdpMLineIndex)?c.sdpMLineIndex:null,usernameFragment:typeof c.usernameFragment==='string'?c.usernameFragment.slice(0,100):undefined};}if(!signal.description&&!signal.candidate)throw Error('Empty signal');r.signals=(r.signals||[]).filter(s=>s.at>Date.now()-30000).slice(-199);r.signals.push(signal);}break;
  case 'settings':if(!host||r.phase!=='lobby')throw Error('Only the host can change lobby settings');{const s=b.settings||{};for(const [key,min,max] of [['slots',2,20],['drawtime',15,240],['rounds',2,10],['mode',0,2],['wordcount',1,5],['hints',0,5],['language',0,27]])if(key in s)r.settings[key]=Math.max(min,Math.min(max,Math.floor(Number(s[key])||min)));if('customwords'in s)r.settings.customwords=String(s.customwords).slice(0,20000);if('customOnly'in s)r.settings.customOnly=!!s.customOnly;}break;
- case 'start':if(!host||!['lobby','results'].includes(r.phase))throw Error('Cannot start');if(r.settings.customOnly&&r.settings.customwords.split(',').filter(x=>x.trim().length&&x.trim().length<=32).length<10)throw Error('Enter at least 10 custom words');for(const x of r.players.values())x.score=0;r.round=1;r.drawerId=null;next(r);break;
+ case 'start':if(!host||r.phase!=='lobby')throw Error('Cannot start');if(r.settings.customOnly&&r.settings.customwords.split(',').filter(x=>x.trim().length&&x.trim().length<=32).length<10)throw Error('Enter at least 10 custom words');for(const x of r.players.values())x.score=0;r.round=1;r.drawerId=null;next(r);break;
  case 'choose':if(!drawer||r.phase!=='choosing'||!r.choices.includes(b.word))throw Error('Invalid word');choose(r,b.word);break;
  case 'draw':return draw(r,p,b.stroke);
  case 'undo':case 'clear':editCanvas(r,p,b.type);break;
@@ -68,7 +80,7 @@ async function applyAction(r,p,b){
    const text=String(b.text||'').trim().slice(0,100);
    if(!text)break;
    const drawing=r.phase==='drawing';
-   const restricted=drawing&&(drawer||p.guessed);
+   const restricted=(r.phase==='choosing'&&drawer)||(drawing&&(drawer||p.guessed));
    if(b.privateTurn&&(!restricted||b.privateTurn!==r.turnId))throw Error('That private turn has ended');
    if(p.lastChat&&Date.now()-p.lastChat<300)throw Error('Please slow down');
    p.lastChat=Date.now();
@@ -98,6 +110,6 @@ async function applyAction(r,p,b){
  case 'leave':remove(r,p);return;default:throw Error('Unknown action');}
 }
 async function action(r,p,b){const actionId=typeof b.actionId==='string'?b.actionId.slice(0,100):null;if(actionId&&(r.actions||[]).some(a=>a.id===actionId&&a.playerId===p.id))return;const result=await applyAction(r,p,b);if(actionId){r.actions=(r.actions||[]).filter(a=>a.at>Date.now()-60000).slice(-199);r.actions.push({id:actionId,playerId:p.id,at:Date.now()});}return result;}
-return {mask,visibleTo,clientMessage,draw,editCanvas,view,next,choose,reveal,remove,message,action};
+return {advancePhase,mask,visibleTo,clientMessage,draw,editCanvas,view,next,choose,reveal,remove,message,action};
 }
 export {defaults,id};

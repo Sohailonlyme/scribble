@@ -7,7 +7,7 @@ const root=fileURLToPath(new URL('./public/',import.meta.url));
 import {createGameEngine,defaults,id} from './game-core.mjs';
 export function createGameServer({tickMs=1000,revealSeconds=5}={}){
  const rooms=new Map();
- const {mask,visibleTo,clientMessage,draw,editCanvas,view,next,choose,reveal,remove,message,action}=createGameEngine({rooms,broadcast,revealSeconds,report:record=>appendFile(new URL('./reports.jsonl',import.meta.url),JSON.stringify(record)+'\n')});
+ const {mask,visibleTo,clientMessage,draw,editCanvas,view,advancePhase,remove,message,action}=createGameEngine({rooms,broadcast,revealSeconds,report:record=>appendFile(new URL('./reports.jsonl',import.meta.url),JSON.stringify(record)+'\n')});
  // Serialize shared events once. Only snapshots contain player-specific state.
  function broadcast(r,full=false,packet=null,eligible=null){
    r.revision=(r.revision||0)+1;
@@ -126,15 +126,13 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
          speaking(r,p,false);
        }
      }
-     if(!['choosing','drawing','reveal'].includes(r.phase))continue;
+     if(!['choosing','drawing','reveal','results'].includes(r.phase))continue;
      if(--r.timeLeft>0){
        broadcast(r,false,{type:'tick',timeLeft:r.timeLeft,mask:mask(r)});
        continue;
      }
-     if(r.phase==='choosing')choose(r,r.choices[0]);
-     else if(r.phase==='drawing')reveal(r);
-     else next(r);
-     broadcast(r);
+     advancePhase(r);
+     broadcast(r,r.phase==='lobby');
    }
  },tickMs);
  timer.unref();

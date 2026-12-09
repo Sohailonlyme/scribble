@@ -31,3 +31,122 @@ html.mobile-keyboard-open #game-toolbar .colors:not(.open){display:none}
 html.mobile-keyboard-open #game-keyboard{display:none!important}
 html.mobile-keyboard-open .voice-controls{right:42px;font-size:11px}
 html.mobile-keyboard-open .voice-controls>button{min-width:34px;padding:2px 5px}
+
+/* Keep the 4:3 board independent of the roster and message history. */
+#game-chat .ad-2{display:none}
+#game-chat,#game-players,#game-canvas,#game-toolbar{min-height:0;min-width:0}
+#game-canvas{container-type:inline-size}
+#game-canvas .room{grid-template-rows:minmax(0,auto) minmax(60px,1fr) auto}
+#game-canvas .group-settings .value{min-width:0}
+#game-canvas .group-settings select{min-width:0}
+#game-canvas .group-customwords textarea{min-height:0}
+#game-canvas .words{overflow:auto;max-height:75%;touch-action:pan-y}
+#game-canvas .words .word{max-width:96%;overflow-wrap:anywhere}
+#game-canvas .reveal{max-width:96%;max-height:95%;min-height:0}
+#game-canvas .reveal p{text-align:center;overflow-wrap:anywhere}
+#game-canvas .reveal .player-container{min-height:0;touch-action:pan-y}
+#game-canvas .result{font-size:clamp(11px,2.5cqw,16px);gap:1.6cqw;padding:2cqw}
+#game-canvas .result .message{height:auto;font-size:1.55em;max-width:100%;white-space:nowrap}
+#game-canvas .winner-name,#game-canvas .podests strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#game-canvas .podests{height:auto}
+#game-canvas .podests .avatar-container{width:13cqw;height:13cqw}
+#game-canvas .podests .border{padding:1cqw 0;font-size:.95em}
+#game-canvas .podest-1 .border{padding:2cqw 0}
+#game-canvas .ranks{min-height:0;overflow:auto;gap:.25em 1em;touch-action:pan-y}
+#game-canvas .ranks:empty{display:none}
+@container (max-width:600px){
+  #game-canvas .room{font-size:clamp(10px,2.7cqw,14px);padding:3px;gap:3px}
+  #game-canvas .group-settings{grid-template-columns:1.15fr 1fr 1.15fr 1fr;gap:3px}
+  #game-canvas .group-settings .key img{width:1.7em;height:1.7em}
+  #game-canvas .group-settings .key span{margin-left:2px}
+  #game-canvas .group-settings select{padding:0;height:100%;min-height:26px}
+  #game-canvas .game-room-name{font-size:1em;min-height:19px}
+  #game-canvas .game-room-checkbox label{font-size:.9em}
+  #game-canvas .room #button-start-game,#copy-invite{font-size:1.2em;height:auto;min-height:32px}
+  #game-invite .input-container{font-size:1em}
+  #game-canvas .overlay-content>.text{font-size:clamp(15px,5cqw,24px)}
+  #game-canvas .words .word{font-size:clamp(15px,4cqw,22px);min-height:34px}
+  #game-canvas .reveal{font-size:clamp(12px,3.6cqw,18px)}
+}
+@container (max-width:370px){
+  #game-canvas .group-settings .key img{display:none}
+  #game-canvas .room{grid-template-rows:minmax(0,auto) minmax(48px,1fr) auto}
+  #game-canvas .result .message{font-size:1.2em}
+}
+body.in-game{min-height:0}
+#game{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#game-word .word{max-width:95%;overflow-wrap:anywhere;line-height:1.02}
+#game-chat-input-mobile .chat-form{padding:1px 3px}
+@media(max-aspect-ratio:1){
+  #game-wrapper{--bar:clamp(38px,10vw,60px);--tools:var(--bar);--board:min(75vw,calc(100% - var(--bar) - var(--tools) - 148px));grid-template-rows:var(--bar) var(--board) var(--tools) minmax(0,1fr) 40px;font-size:clamp(11px,2.7vw,16px);gap:2px}
+  #game-wrapper.toolbar-hidden{--tools:0px;grid-template-rows:var(--bar) var(--board) minmax(0,1fr) 40px}
+  #game-canvas{height:100%;width:auto;max-width:100%;justify-self:center}
+  #game-bar,#game-toolbar{height:var(--bar)}
+  #game-word{margin:0 min(28vw,125px)}
+  #game-settings{height:var(--bar);width:var(--bar)}
+  #game-settings>.icon{width:85%;height:85%}
+  .voice-controls{right:calc(var(--bar) + 3px)}
+  #game-clock{height:calc(var(--bar) * .72);width:calc(var(--bar) * .72);padding:0;line-height:calc(var(--bar) * .8)}
+  #game-toolbar .colors{grid-area:auto}
+  #game-toolbar{grid-template-columns:var(--bar) var(--bar) 1fr auto}
+  #game-toolbar .tool,#game-toolbar .size-preview,#game-toolbar .size{width:var(--bar);height:var(--bar)}
+  #game-toolbar .sizes .container{max-height:60dvh;overflow-y:auto}
+  #game-players .player{height:clamp(38px,10vw,56px)}
+  #game-players .player-avatar-container{width:clamp(38px,10vw,56px);height:100%}
+}
+@media(min-aspect-ratio:1/1) and (orientation:landscape){
+  #game{height:100dvh;margin:0 4px}
+  #game-wrapper{--logo:clamp(0px,calc(100dvh - 714px),90px);height:100%;grid-template-columns:minmax(0,1fr) min(61%,800px) minmax(0,1.45fr);grid-template-rows:var(--logo) 48px auto 48px;align-content:start}
+  #game-logo img{max-height:var(--logo)}
+  #game-canvas{width:100%;height:auto;align-self:start}
+  #game-players,#game-chat{contain:size}
+  #game-word{margin:0 24% 0 16%}
+  #game-chat input{font-size:16px}
+}
+@media(orientation:landscape) and (max-width:1200px),(orientation:landscape) and (max-height:700px){
+  #game{margin:0;height:100dvh}
+  #game-wrapper{--bar:clamp(36px,7dvh,48px);--tools:clamp(36px,8dvh,48px);--board:min(58%,calc((100dvh - var(--bar) - var(--tools) - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 4 / 3));grid-template-columns:minmax(0,1fr) var(--board) minmax(0,1.32fr);grid-template-rows:var(--bar) auto var(--tools);grid-template-areas:'bar bar bar' 'players canvas chat' 'players tools chat';gap:4px;font-size:clamp(11px,1.55vw,15px);align-content:start}
+  #game-wrapper.toolbar-hidden{--tools:0px}
+  #game-logo,#game-players-footer{display:none}
+  #game-bar{height:var(--bar)}
+  #game-clock{top:0;left:1px;height:var(--bar);width:var(--bar);font-size:1em;line-height:calc(var(--bar) * 1.12)}
+  #game-round{left:calc(var(--bar) + 3px);top:50%;transform:translateY(-50%);font-size:1em}
+  #game-word{margin:0 24%}
+  #game-settings{width:var(--bar);height:var(--bar)}
+  #game-settings>.icon{width:90%;height:90%}
+  .voice-controls{right:calc(var(--bar) + 3px);font-size:12px}
+  #game-toolbar{height:var(--tools);grid-template-columns:var(--tools) var(--tools) 1fr auto;grid-template-rows:var(--tools);grid-template-areas:'preview sizes tools actions';gap:3px}
+  #game-toolbar .color-preview{display:none}
+  #game-toolbar .color-preview-mobile{display:block}
+  #game-toolbar .tool,#game-toolbar .size-preview,#game-toolbar .size{height:var(--tools);width:var(--tools)}
+  #game-toolbar .colors{display:none;position:absolute;inset:auto 0 calc(100% + 3px);z-index:20;grid-area:auto}
+  #game-toolbar .colors.open{display:block}
+  #game-toolbar .colors .color{height:100%;min-width:0;width:auto}
+  #game-toolbar .colors .top,#game-toolbar .colors .bottom{height:clamp(26px,4vw,44px)}
+  #game-toolbar .sizes .container{max-height:65dvh;overflow-y:auto}
+  #game-players .player-avatar-container{width:34px;height:34px;top:3px}
+  #game-players .player{height:40px}
+  #game-players .player-info{padding:0 33px 0 19px}
+  #game-players .player-rank{left:2px;font-size:.92em}
+  .drawing-pen{width:24px;height:24px;right:22px}
+}
+@media(orientation:landscape) and (max-aspect-ratio:3/2) and (max-width:1200px){
+  #game-wrapper{grid-template-columns:min(69%,calc((100dvh - var(--bar) - var(--tools) - 54px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 4 / 3)) minmax(0,1fr);grid-template-rows:var(--bar) auto var(--tools) minmax(0,1fr);grid-template-areas:'bar bar' 'canvas chat' 'tools chat' 'players chat'}
+  #game-players .players-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
+}
+
+/* Preserve focus on the same input while the keyboard changes the viewport. */
+html.mobile-keyboard-open:has(#game-chat input:focus) #game-wrapper{
+  grid-template-columns:minmax(0,55fr) minmax(0,45fr);
+  grid-template-rows:38px minmax(0,1fr);
+  grid-template-areas:'bar bar' 'canvas chat'
+}
+html.mobile-keyboard-open:has(#game-chat input:focus) :is(#game-players,#game-chat-input-mobile,#game-toolbar){display:none}
+html.mobile-keyboard-open:has(#game-chat input:focus) #game-chat .chat-form{display:block}
+html.mobile-keyboard-open:has(#game-chat input:focus) #game-canvas{
+  width:auto;height:min(100%,40vw);max-width:100%;align-self:center
+}
+@media(max-width:360px){
+  #game-word .word{font-size:1.35em}
+  #game-word .description{font-size:.9em}
+}

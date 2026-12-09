@@ -203,11 +203,13 @@ if(previous && state.phase==='drawing' && state.players.some(p=>p.guessed&&!prev
 voice.update(next,session.playerId);
 const me=session.playerId,drawer=state.players.find(p=>p.id===state.drawerId),isDrawer=state.drawerId===me,host=state.hostId===me;
 $('#game-clock .text').textContent=state.timeLeft??0;$('#game-round .text').textContent=`Round ${state.round||1} of ${state.settings.rounds}`;
-$('#game-word .description').textContent=state.phase==='lobby'?'WAITING':isDrawer&&state.phase==='drawing'?'DRAW THIS':'GUESS THIS';$('#game-word .word').textContent=state.phase==='lobby'?'':(state.word||state.mask||'');
+$('#game-word .description').textContent=state.phase==='lobby'?'WAITING':state.phase==='choosing'?'CHOOSING':isDrawer&&state.phase==='drawing'?'DRAW THIS':'GUESS THIS';$('#game-word .word').textContent=state.phase==='lobby'?'':(state.word||state.mask||'');
 const wordLabel=$('#game-word .word');
 wordLabel.dataset.lengths=wordLabel.textContent.split(/[\s-]+/).filter(Boolean).map(part=>part.length).join(' ');
 renderPlayers();
-setChatAudience(state.phase==='drawing'&&(isDrawer||state.players.find(p=>p.id===me)?.guessed));
+const privateChat=(state.phase==='choosing'&&isDrawer)||
+  (state.phase==='drawing'&&(isDrawer||state.players.find(p=>p.id===me)?.guessed));
+setChatAudience(privateChat);
 renderChat(previous?.messages.at(-1)?.id);
 for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.disabled=!host;if(document.activeElement!==el){if(el.type==='checkbox')el.checked=!!state.settings[key];else if(key==='language'){el.value=state.settings.language}else el.value=state.settings[key]??''}}
 $('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=!host;$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
@@ -215,7 +217,10 @@ const overlay=$('#game-canvas .overlay'),content=$('#game-canvas .overlay-conten
 if(previous?.phase!==state.phase)$$('#game-canvas .overlay-content > div').forEach(el=>el.classList.remove('show'));$('#game-canvas .room').classList.toggle('show',state.phase==='lobby');
 if(state.phase==='choosing'&&(previous?.phase!=='choosing'||previous.drawerId!==state.drawerId||JSON.stringify(previous.choices)!==JSON.stringify(state.choices))){const text=$('#game-canvas .overlay-content > .text');text.classList.add('show');text.textContent=isDrawer?'Choose a word':`${drawer?.name||'A player'} is choosing a word!`;const words=$('#game-canvas .words');words.classList.add('show');words.innerHTML=(state.choices||[]).map(w=>`<button class="word">${esc(w)}</button>`).join('');$$('button',words).forEach(b=>b.onclick=()=>action('choose',{word:b.textContent}))}
 if(state.phase==='reveal'){const el=$('#game-canvas .reveal');el.classList.add('show');$('.word',el).textContent=state.word;$('.reason',el).textContent=state.reason||'Time is up!';$('.player-container',el).innerHTML=[...state.players].sort((a,b)=>(b.gain||0)-(a.gain||0)).map(p=>`<div class="player"><span class="name">${esc(p.name)}</span><span class="score${p.gain?'':' zero'}">${p.gain?'+'+p.gain:'0'}</span></div>`).join('')}
-if(state.phase==='results'){const el=$('#game-canvas .result');el.classList.add('show');const ranks=[...state.players].sort((a,b)=>b.score-a.score);$('.winner-name',el).textContent=ranks[0]?.name||'';$('.winner-text',el).textContent=' is the winner!';[1,2,3].forEach((n)=>{const p=ranks[n-1];$(`.podest-${n}`,el).innerHTML=p?`<div class="avatar-container">${avatarHTML(p.avatar,n===1)}</div><div class="border"><strong>#${n} ${esc(p.name)}</strong><div>${p.score} points</div></div>`:''});$('.ranks',el).innerHTML=ranks.slice(3).map((p,i)=>`<span>${i+4}. ${esc(p.name)} — ${p.score}</span>`).join('')+(host?'<button id="play-again">Play again!</button>':'<p>Waiting for the owner to start again…</p>');if(host)$('#play-again').onclick=()=>action('start');}
+if(state.phase==='results'){const el=$('#game-canvas .result');el.classList.add('show');const ranks=[...state.players].sort((a,b)=>b.score-a.score);$('.winner-name',el).textContent=ranks[0]?.name||'';$('.winner-text',el).textContent=' is the winner!';[1,2,3].forEach((n)=>{const p=ranks[n-1];$(`.podest-${n}`,el).innerHTML=p?`<div class="avatar-container">${avatarHTML(p.avatar,n===1)}</div><div class="border"><strong>#${n} ${esc(p.name)}</strong><div>${p.score} points</div></div>`:''});
+  $('.ranks',el).innerHTML=ranks.slice(3).map((p,i)=>`<span>#${i+4} ${esc(p.name)} — ${p.score}</span>`).join('');
+
+}
 $('#game-wrapper').classList.toggle('toolbar-hidden',!isDrawer||state.phase!=='drawing');$('#game-rate').style.display=!isDrawer&&state.phase==='drawing'&&!votePending&&!Object.hasOwn(state.likes||{},me)?'flex':'none';
 if(!snapshot)return;
 for(const remote of state.strokes||[]){const local=localInk.get(remote.id);if(local?.finished&&remote.points.length>=local.points.length)localInk.delete(remote.id)}

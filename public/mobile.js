@@ -91,10 +91,10 @@ if (canvas && board && game) {
   function updateViewport() {
     frame = 0;
     const active = document.body.classList.contains('in-game');
-    const mobile = window.innerWidth <= 700 || (matchMedia('(pointer: coarse)').matches && window.innerWidth <= 900);
+    const mobile = window.innerWidth <= 700 || matchMedia('(pointer: coarse)').matches;
     const height = viewport?.height || window.innerHeight;
     const scale = viewport?.scale || 1;
-    if (!chatFocused() && scale <= 1.02) baselineHeight = Math.max(baselineHeight, window.innerHeight);
+    if (!chatFocused() && scale <= 1.02) baselineHeight = window.innerHeight;
     const keyboardOpen = active && mobile && chatFocused() && scale <= 1.02 && baselineHeight - height > 100;
     root.classList.toggle('mobile-keyboard-open', keyboardOpen);
     if (keyboardOpen) {
