@@ -29,7 +29,7 @@ try{
         const rect=s=>document.querySelector(s).getBoundingClientRect();
         const board=rect('#game-canvas');
         const errors=[];
-        const selectors=['#game-bar','#game-canvas','#game-players','#game-chat','.chat-form input'];
+        const selectors=['#game-bar','#game-canvas','#game-players','#game-chat .chat-content','.chat-form input'];
         if(phase==='lobby')selectors.push('#button-start-game','#copy-invite');
         else selectors.push('#undo','#clear','.size-preview','[data-tool="pen"]');
         for(const selector of selectors){

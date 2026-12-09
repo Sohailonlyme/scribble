@@ -36,15 +36,15 @@ await page.waitForTimeout(200);assert.equal((await state()).strokes.length,1,'on
 const stroke=(await state()).strokes[0];assert.ok(stroke.points.every(p=>p.x>=0&&p.x<=800&&p.y>=0&&p.y<=600),'zoomed drawing uses canvas coordinates');
 await page.locator('[data-zoom="reset"]').click();assert.equal(await page.locator('#game-canvas').getAttribute('data-zoom'),'1');
 await page.screenshot({path:'docs/research/mobile-pinch-drawing.png'});
-await page.locator('#game-chat-input-mobile input').focus();
+await page.locator('#game-chat input').focus();
 await page.setViewportSize({width:390,height:430});
 await page.waitForFunction(()=>document.documentElement.classList.contains('mobile-keyboard-open'));
-const geometry=await page.evaluate(()=>({canvas:document.querySelector('#game-canvas').getBoundingClientRect().toJSON(),input:document.querySelector('#game-chat-input-mobile input').getBoundingClientRect().toJSON(),height:visualViewport.height,top:visualViewport.offsetTop,width:document.documentElement.scrollWidth,viewportWidth:innerWidth}));
+const geometry=await page.evaluate(()=>({canvas:document.querySelector('#game-canvas').getBoundingClientRect().toJSON(),input:document.querySelector('#game-chat input').getBoundingClientRect().toJSON(),height:visualViewport.height,top:visualViewport.offsetTop,width:document.documentElement.scrollWidth,viewportWidth:innerWidth}));
 assert.ok(geometry.canvas.y>=geometry.top-1&&geometry.canvas.bottom<=geometry.top+geometry.height,'canvas remains above keyboard');
 assert.ok(geometry.input.y>=geometry.top&&geometry.input.bottom<=geometry.top+geometry.height+1,'guess input remains above keyboard');
 assert.ok(geometry.canvas.height>=80,'canvas has a usable minimum size');assert.ok(geometry.width<=geometry.viewportWidth,'no horizontal overflow');
 await page.screenshot({path:'docs/research/mobile-keyboard-visible.png'});
-await page.locator('#game-chat-input-mobile input').blur();await page.setViewportSize({width:390,height:844});await page.waitForFunction(()=>!document.documentElement.classList.contains('mobile-keyboard-open'));
+await page.locator('#game-chat input').blur();await page.setViewportSize({width:390,height:844});await page.waitForFunction(()=>!document.documentElement.classList.contains('mobile-keyboard-open'));
 assert.deepEqual(errors,[]);
 console.log('PASS: pinch zoom, two-finger pan, no pinch marks, drawing after zoom, zoom reset, keyboard viewport canvas/input visibility, no JS errors.');
 console.log('Limit: keyboard occlusion emulated by visual viewport resize; physical iOS/Android verification still required.');

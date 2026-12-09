@@ -87,29 +87,39 @@ if (canvas && board && game) {
   const viewport = window.visualViewport;
   let baselineHeight = window.innerHeight;
   let frame = 0;
-  const chatFocused = () => document.activeElement?.matches('#game-chat input, #game-chat-input-mobile input');
+  const input=document.querySelector('#game-chat input');
+  const history=document.querySelector('#game-chat .chat-content');
+  let followLatest=true;
+  history.addEventListener('scroll',()=>{
+    followLatest=history.scrollHeight-history.scrollTop-history.clientHeight<24;
+  },{passive:true});
+  new ResizeObserver(()=>{
+    if(followLatest)history.scrollTop=history.scrollHeight;
+  }).observe(history);
   function updateViewport() {
     frame = 0;
     const active = document.body.classList.contains('in-game');
     const mobile = window.innerWidth <= 700 || matchMedia('(pointer: coarse)').matches;
     const height = viewport?.height || window.innerHeight;
     const scale = viewport?.scale || 1;
-    if (!chatFocused() && scale <= 1.02) baselineHeight = window.innerHeight;
-    const keyboardOpen = active && mobile && chatFocused() && scale <= 1.02 && baselineHeight - height > 100;
+    if(document.activeElement!==input&&scale<=1.02)baselineHeight=height;
+    const keyboardOpen = active && mobile && document.activeElement===input && scale <= 1.02 && Math.max(baselineHeight,window.innerHeight)-height>80;
     root.classList.toggle('mobile-keyboard-open', keyboardOpen);
     if (keyboardOpen) {
-      const toolbar = document.querySelector('#game-wrapper').classList.contains('toolbar-hidden') ? 0 : 38;
-      const canvasHeight = Math.max(80, Math.min(window.innerWidth * .75, height - 38 - toolbar - 44 - 60 - 10));
+      const wide=window.innerWidth>height*1.3;
+      root.classList.toggle('keyboard-wide',wide);
+      const boardHeight=wide?height:Math.max(0,height-50)*.6;
+      root.style.setProperty('--typing-board-width',boardHeight*4/3+'px');
       root.style.setProperty('--visible-game-height', `${height}px`);
       root.style.setProperty('--visible-game-top', `${viewport?.offsetTop || 0}px`);
-      root.style.setProperty('--keyboard-canvas-height', `${canvasHeight}px`);
+
     }
   }
   const schedule = () => { if (!frame) frame = requestAnimationFrame(updateViewport); };
   viewport?.addEventListener('resize', schedule);
   viewport?.addEventListener('scroll', schedule);
   window.addEventListener('resize', schedule);
-  window.addEventListener('orientationchange', () => { baselineHeight = window.innerHeight; schedule(); });
+  window.addEventListener('orientationchange',schedule);
   document.addEventListener('focusin', schedule);
   document.addEventListener('focusout', schedule);
   new MutationObserver(schedule).observe(document.body, {attributes: true, attributeFilter: ['class']});

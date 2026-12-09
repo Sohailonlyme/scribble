@@ -150,10 +150,14 @@ function sendChat(text,privateTurn){
 }
 $$('.chat-form').forEach(form=>{
   const input=$('input',form);
+  let composing=false;
+  input.addEventListener('compositionstart',()=>{composing=true});
+  input.addEventListener('compositionend',()=>{composing=false});
+  $('.chat-send',form).addEventListener('pointerdown',event=>event.preventDefault());
   form.onsubmit=e=>{
     e.preventDefault();
     const text=input.value.trim();
-    if(!text)return;
+    if(!text||composing)return;
     sendChat(text,input.dataset.privateTurn);
     input.value='';
     $('.characters',form).textContent='';
@@ -431,7 +435,7 @@ function savePrefs(){store.set('preferences',prefs);document.documentElement.dat
 function settingsModal(){modal('Settings',`<div class="settings-form"><h3>Volume <span id="volume-value">${prefs.volume}%</span></h3><input id="pref-volume" type="range" min="0" max="100" value="${prefs.volume}" aria-label="Volume"><h3>Hotkeys <button id="reset-keys">Reset</button></h3>${Object.entries(prefs.keys).map(([k,v])=>`<label>${k[0].toUpperCase()+k.slice(1)}<input class="hotkey-input" data-key="${k}" value="${esc(v)}" maxlength="1" aria-label="${k} hotkey"></label>`).join('')}<h3>Miscellaneous</h3><label>Dark theme<input id="pref-dark" type="checkbox" ${prefs.dark?'checked':''}></label><label>Brush Pressure Sensitivity<select id="pref-pressure"><option value="false">Off</option><option value="true" ${prefs.pressure?'selected':''}>On</option></select></label><label>Mobile Chat Input Layout<select id="pref-chat"><option value="bottom">Bottom</option><option value="top" ${prefs.chatPosition==='top'?'selected':''}>Top</option></select></label><label>Mobile Chat Bubbles<select id="pref-bubbles">${['Enabled','Disabled while drawing','Disabled'].map((s,i)=>`<option value="${i}" ${prefs.bubbles===i?'selected':''}>${s}</option>`).join('')}</select></label><label>Mobile Keyboard (Experimental)<select id="pref-keyboard"><option value="false">Disabled</option><option value="true" ${prefs.keyboard?'selected':''}>Enabled</option></select></label><button id="leave-settings">Leave room</button></div>`);
 $('#pref-volume').oninput=e=>{prefs.volume=+e.target.value;$('#volume-value').textContent=`${prefs.volume}%`;savePrefs()};$('#pref-dark').onchange=e=>{prefs.dark=e.target.checked;savePrefs()};$('#pref-pressure').onchange=e=>{prefs.pressure=e.target.value==='true';savePrefs()};$('#pref-chat').onchange=e=>{prefs.chatPosition=e.target.value;savePrefs()};$('#pref-bubbles').onchange=e=>{prefs.bubbles=+e.target.value;savePrefs()};$('#pref-keyboard').onchange=e=>{prefs.keyboard=e.target.value==='true';savePrefs();keyboard()};$$('[data-key]').forEach(el=>el.onchange=()=>{prefs.keys[el.dataset.key]=el.value.toLowerCase();savePrefs()});$('#reset-keys').onclick=()=>{prefs.keys={pen:'b',fill:'f',undo:'u',clear:'c'};savePrefs();settingsModal()};$('#leave-settings').onclick=()=>leave();}
 $('#game-settings').onclick=settingsModal;$('#game-settings').setAttribute('role','button');$('#game-settings').tabIndex=0;$('#game-settings').setAttribute('aria-label','Settings');$('#game-settings').onkeydown=e=>{if(e.key==='Enter')settingsModal()};
-function keyboard(){const el=$('#game-keyboard');el.style.display=prefs.keyboard&&session?'block':'none';$('.keys',el).innerHTML='qwertyuiopasdfghjklzxcvbnm'.split('').concat(['Space','⌫','Enter']).map(k=>`<button>${k}</button>`).join('');$$('button',el).forEach(b=>b.onclick=()=>{const input=$('#game-chat-input-mobile input');if(b.textContent==='Enter')input.form.requestSubmit();else if(b.textContent==='⌫')input.value=input.value.slice(0,-1);else input.value+=b.textContent==='Space'?' ':b.textContent;input.dispatchEvent(new Event('input'))})}
+function keyboard(){const el=$('#game-keyboard');el.style.display=prefs.keyboard&&session?'block':'none';$('.keys',el).innerHTML='qwertyuiopasdfghjklzxcvbnm'.split('').concat(['Space','⌫','Enter']).map(k=>`<button>${k}</button>`).join('');$$('button',el).forEach(b=>b.onclick=()=>{const input=$('#game-chat input');if(b.textContent==='Enter')input.form.requestSubmit();else if(b.textContent==='⌫')input.value=input.value.slice(0,-1);else input.value+=b.textContent==='Space'?' ':b.textContent;input.dispatchEvent(new Event('input'))})}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();return}if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;const key=e.key.toLowerCase();if(key===prefs.keys.pen)$('[data-tool="pen"]').click();if(key===prefs.keys.fill)$('[data-tool="fill"]').click();if(key===prefs.keys.undo){e.preventDefault();$('#undo').click()}if(key===prefs.keys.clear)$('#clear').click()});
 const voice=createRoomVoice((type,payload)=>api('/api/action',{...session,type,...payload}),toast);
 savePrefs();keyboard();redraw();
