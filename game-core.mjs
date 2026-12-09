@@ -28,9 +28,27 @@ export function createGameEngine({rooms,broadcast=()=>{},revealSeconds=5,report=
    }
    message(r,'Back in the lobby. Waiting for the host to start.');
  }
- function next(r){const ids=[...r.players.keys()];if(!ids.length)return;let idx=ids.indexOf(r.drawerId)+1;if(idx>=ids.length){idx=0;r.round++;}if(r.round>r.settings.rounds){r.phase='results';r.round=r.settings.rounds;r.timeLeft=4;message(r,'Game finished!');return;}r.drawerId=ids[idx];r.phase='choosing';r.turnId=id();r.pointCount=0;r.timeLeft=15;r.word='';r.strokes=[];r.likes={};r.reason='';for(const p of r.players.values()){p.guessed=false;p.gain=0;}const words=wordsForLanguage(r.settings.language);const custom=r.settings.customwords.split(',').map(s=>s.trim()).filter(s=>s.length&&s.length<=32);let pool=r.settings.customOnly?custom:[...words,...custom];if(!pool.length)pool=words;pool=[...pool].sort(()=>Math.random()-.5);r.choices=pool.slice(0,r.settings.wordcount).map(w=>Number(r.settings.mode)===2?w+' '+pool[Math.floor(Math.random()*pool.length)]:w);}
+ function next(r){const ids=[...r.players.keys()];if(!ids.length)return;let idx=r.vacatedSeat??(ids.indexOf(r.drawerId)+1);delete r.vacatedSeat;if(idx>=ids.length){idx=0;r.round++;}if(r.round>r.settings.rounds){r.phase='results';r.round=r.settings.rounds;r.timeLeft=4;message(r,'Game finished!');return;}r.drawerId=ids[idx];r.phase='choosing';r.turnId=id();r.pointCount=0;r.timeLeft=15;r.word='';r.strokes=[];r.likes={};r.reason='';for(const p of r.players.values()){p.guessed=false;p.gain=0;}const words=wordsForLanguage(r.settings.language);const custom=r.settings.customwords.split(',').map(s=>s.trim()).filter(s=>s.length&&s.length<=32);let pool=r.settings.customOnly?custom:[...words,...custom];if(!pool.length)pool=words;pool=[...pool].sort(()=>Math.random()-.5);r.choices=pool.slice(0,r.settings.wordcount).map(w=>Number(r.settings.mode)===2?w+' '+pool[Math.floor(Math.random()*pool.length)]:w);}
  function choose(r,word){r.word=word;r.phase='drawing';r.timeLeft=r.settings.drawtime;message(r,`${r.players.get(r.drawerId)?.name} is drawing now!`,'drawing');}
- function remove(r,p){for(const s of p.streams){s.write('event: removed\ndata: {}\n\n');s.end();}r.players.delete(p.id);r.signals=(r.signals||[]).filter(s=>s.to!==p.id&&s.from!==p.id);message(r,`${p.name} left.`,'leave');if(r.hostId===p.id)r.hostId=r.players.keys().next().value;if(!r.players.size){rooms.delete(r.id);return;}if(r.drawerId===p.id&&['choosing','drawing'].includes(r.phase))reveal(r,'The drawer left!');broadcast(r);}
+ function everyoneGuessed(r){
+   return r.players.size>1&&[...r.players.values()].every(x=>x.id===r.drawerId||x.guessed);
+ }
+ function remove(r,p){
+   for(const stream of p.streams){stream.write('event: removed\ndata: {}\n\n');stream.end();}
+   const seat=[...r.players.keys()].indexOf(p.id);
+   const active=['choosing','drawing','reveal'].includes(r.phase);
+   if(active&&p.id===r.drawerId)r.vacatedSeat=seat;
+   else if(active&&seat<r.vacatedSeat)r.vacatedSeat--;
+   r.players.delete(p.id);
+   r.signals=(r.signals||[]).filter(s=>s.to!==p.id&&s.from!==p.id);
+   message(r,`${p.name} left.`,'leave');
+   if(r.hostId===p.id)r.hostId=r.players.keys().next().value;
+   if(!r.players.size){rooms.delete(r.id);return;}
+   if(r.drawerId===p.id&&['choosing','drawing'].includes(r.phase))reveal(r,'The drawer left!');
+   else if(r.phase==='drawing'&&everyoneGuessed(r))reveal(r,'Everyone guessed the word!');
+   broadcast(r);
+ }
+
 
 function draw(r,p,s){
   if(p.id!==r.drawerId||r.phase!=='drawing')throw Error('Not your turn');
@@ -102,7 +120,7 @@ async function applyAction(r,p,b){
      const d=r.players.get(r.drawerId);
      if(d){d.score+=100;d.gain=(d.gain||0)+100;}
      message(r,`${p.name} guessed the word!`,'correct',p.id);
-     if([...r.players.values()].every(x=>x.id===r.drawerId||x.guessed))reveal(r,'Everyone guessed the word!');
+     if(everyoneGuessed(r))reveal(r,'Everyone guessed the word!');
    }else{
      message(r,`${p.name}: ${text}`,'chat',p.id,{author:p.name});
      if(drawing&&near(text.toLowerCase(),r.word.toLowerCase()))message(r,`${text} is close!`,'close',p.id,{recipient:p.id});
