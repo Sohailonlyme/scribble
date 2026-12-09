@@ -1,5 +1,5 @@
 // Audio travels over the peer connections. The game server only relays connection details.
-export function createRoomVoice(send, notify) {
+export function createRoomVoice(send) {
   const controls = document.createElement('div');
   controls.className = 'voice-controls';
   controls.innerHTML = '<button class="voice-toggle" aria-label="Room voice chat" aria-expanded="false">Voice</button><div class="voice-menu" hidden><strong>Room voice chat</strong><small role="status">Microphone off</small><button class="voice-join">Join voice</button><button class="voice-mute" hidden>Mute mic</button><div class="voice-audio"></div></div>';
@@ -79,7 +79,7 @@ export function createRoomVoice(send, notify) {
   join.onclick = async () => {
     if (mic) {
       reset();
-      await send('voice', {enabled:false}).catch(() => notify('Voice connection interrupted.'));
+      await send('voice', {enabled:false}).catch(() => {status.textContent='Voice connection interrupted.'});
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {

@@ -25,8 +25,21 @@ function sound(name) {
 }
 function toast(text){let el=$('#toast');if(!el){el=document.createElement('div');el.id='toast';el.setAttribute('role','status');document.body.append(el)}el.textContent=text;el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),3500)}
 async function api(path,data){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error||'Request failed'),{status:response.status});return result}
-async function action(type,data={}){if(!session)return;try{return await api('/api/action',{...session,type,...data})}catch(e){toast(e.message)}}
-async function join(isPrivate=false){const name=$('.input-name').value.trim()||'Player';store.set('name',name);store.set('language',$('.container-name-lang select').value);$('#load').style.display='block';try{session=await api('/api/join',{name,avatar,private:isPrivate,room:isPrivate?undefined:new URLSearchParams(location.search).get('room'),language:+$('.container-name-lang select').value,clientId:store.get('clientId',null)||(()=>{const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');store.set('clientId',id);return id})()});sessionStorage.setItem('skribblSession',JSON.stringify(session));connect();}catch(e){toast(e.message)}finally{$('#load').style.display='none'}}
+async function action(type,data={}){
+  const current=session,phase=state?.phase,turn=state?.turnId;
+  if(!current)return;
+  try{return await api('/api/action',{...current,type,...data})}
+  catch(error){
+    if(session!==current||state?.phase!==phase||state?.turnId!==turn)return;
+    if(type==='start'){
+      const note=$('#room-start-status');
+      if(error.message!=='Cannot start')note.textContent=error.status?error.message:'Couldn’t connect. Tap Start to retry.';
+    }else if(!['leave','choose','undo','clear'].includes(type)){
+      console.warn('Room action failed',type,error.message);
+    }
+  }
+}
+async function join(isPrivate=false){$('#join-status').textContent='';const name=$('.input-name').value.trim()||'Player';store.set('name',name);store.set('language',$('.container-name-lang select').value);$('#load').style.display='block';try{session=await api('/api/join',{name,avatar,private:isPrivate,room:isPrivate?undefined:new URLSearchParams(location.search).get('room'),language:+$('.container-name-lang select').value,clientId:store.get('clientId',null)||(()=>{const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');store.set('clientId',id);return id})()});sessionStorage.setItem('skribblSession',JSON.stringify(session));connect();}catch(e){$('#join-status').textContent=e.status?e.message:'Connection interrupted. Try joining again.'}finally{$('#load').style.display='none'}}
 let awaitingSnapshot=false;
 function resumeInk(){
   awaitingSnapshot=false;
@@ -119,7 +132,6 @@ function connect(fallback=false,attempt=0) {
     update(JSON.parse(e.data));
     if(awaitingSnapshot)resumeInk();
   });
-  stream.addEventListener('feedback',e=>toast(JSON.parse(e.data).text));
   stream.addEventListener('removed',()=>{if(current===session)leave(false)});
 }
 function leave(notify=true){chatQueue=Promise.resolve();voice.reset();localInk.clear();stroke=null;votePending=false;if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
@@ -127,7 +139,18 @@ $('.button-play').onclick=()=>join(false);$('.button-create').onclick=()=>join(t
 $('#game-logo a').onclick=e=>{e.preventDefault();leave()};
 const settingMap={slots:'slots',language:'language',drawtime:'drawtime',rounds:'rounds',mode:'mode',wordcount:'wordcount',hints:'hints',customwords:'customwords',customwordsonly:'customOnly'};
 for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.onchange=()=>{let value=el.type==='checkbox'?el.checked:el.value;if(key==='language')value=+el.value;if(['slots','drawtime','rounds','wordcount','hints','mode'].includes(key))value=+value;action('settings',{settings:{[key]:value}})}}
-$('#button-start-game').onclick=()=>action('start');
+let starting=false;
+$('#button-start-game').onclick=async()=>{
+  if(starting||state?.phase!=='lobby'||state.hostId!==session?.playerId)return;
+  starting=true;
+  const button=$('#button-start-game');
+  button.disabled=true;
+  $('#room-start-status').textContent='';
+  try{await action('start')}finally{
+    starting=false;
+    button.disabled=state?.phase!=='lobby'||state?.hostId!==session?.playerId;
+  }
+};
 async function copyInvite(){try{await navigator.clipboard.writeText(`${location.origin}/?room=${session.roomId}`);toast('Invite link copied!')}catch{$('#input-invite').select();document.execCommand('copy');toast('Invite link selected')}}
 $('#copy-invite').onclick=copyInvite;$('.link-overlay').onclick=()=>$('.link-overlay').style.display='none';
 let chatQueue=Promise.resolve();
@@ -141,7 +164,7 @@ function sendChat(text,privateTurn){
     while(session===current&&state?.turnId===turn&&state.phase===phase){
       try{await api('/api/action',payload);return;}
       catch(error){
-        if(error.status&&error.status!==429&&error.status<500){toast(error.message);return;}
+        if(error.status&&error.status!==429&&error.status<500)return;
         await new Promise(resolve=>setTimeout(resolve,delay));
         delay=Math.min(1500,delay*2);
       }
@@ -243,7 +266,7 @@ if(list.dataset.key!==rosterKey){list.dataset.key=rosterKey;list.innerHTML=state
 $$('[data-player]').forEach(el=>{el.onclick=()=>playerModal(el.dataset.player);el.onkeydown=e=>{if(e.key==='Enter')el.click()}});
 }
 }
-function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;const snapshot=!!next.strokes;next.strokes??=previous?.strokes||[];state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase||previous?.turnId!==state.turnId){votePending=false;if(state.phase!=='drawing')localInk.clear();if(state.phase==='choosing'||state.phase==='lobby'){canvas.dispatchEvent(new Event('canvaszoomreset'))}if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
+function update(next){if(state&&Number(next.revision)<Number(state.revision))return;const previous=state;if(previous?.phase!==next.phase)$('#room-start-status').textContent='';const snapshot=!!next.strokes;next.strokes??=previous?.strokes||[];state=next;if(!state.players.some(p=>p.id===session.playerId)){leave(false);return}if(previous?.phase!==state.phase||previous?.turnId!==state.turnId){votePending=false;if(state.phase!=='drawing')localInk.clear();if(state.phase==='drawing')sound('roundStart');if(state.phase==='reveal')sound(state.players.some(p=>p.guessed)?'roundEndSuccess':'roundEndFailure');stroke=null;renderKey=''}
 if(previous && state.players.length!==previous.players.length)sound(state.players.length>previous.players.length?'join':'leave');
 if(previous && state.phase==='drawing' && state.timeLeft<=5 && state.timeLeft!==previous.timeLeft)sound('tick');
 if(previous && state.phase==='drawing' && state.players.some(p=>p.guessed&&!previous.players.find(q=>q.id===p.id)?.guessed))sound('playerGuessed');
@@ -259,7 +282,7 @@ const privateChat=(state.phase==='choosing'&&isDrawer)||
 setChatAudience(privateChat);
 renderChat(previous?.messages.at(-1)?.id);
 for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.disabled=!host;if(document.activeElement!==el){if(el.type==='checkbox')el.checked=!!state.settings[key];else if(key==='language'){el.value=state.settings.language}else el.value=state.settings[key]??''}}
-$('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=!host;$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
+$('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=starting||!host||state.phase!=='lobby';$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
 const overlay=$('#game-canvas .overlay'),content=$('#game-canvas .overlay-content');const show=state.phase!=='drawing';overlay.classList.toggle('show',show);content.style.top=show?'0':'-100%';
 if(previous?.phase!==state.phase)$$('#game-canvas .overlay-content > div').forEach(el=>el.classList.remove('show'));$('#game-canvas .room').classList.toggle('show',state.phase==='lobby');
 if(state.phase==='choosing'&&(previous?.phase!=='choosing'||previous.drawerId!==state.drawerId||JSON.stringify(previous.choices)!==JSON.stringify(state.choices))){const text=$('#game-canvas .overlay-content > .text');text.classList.add('show');text.textContent=isDrawer?'Choose a word':`${drawer?.name||'A player'} is choosing a word!`;const words=$('#game-canvas .words');words.classList.add('show');words.innerHTML=(state.choices||[]).map(w=>`<button class="word">${esc(w)}</button>`).join('');$$('button',words).forEach(b=>b.onclick=()=>action('choose',{word:b.textContent}))}
@@ -268,7 +291,7 @@ if(state.phase==='results'){const el=$('#game-canvas .result');el.classList.add(
   $('.ranks',el).innerHTML=ranks.slice(3).map((p,i)=>`<span>#${i+4} ${esc(p.name)} — ${p.score}</span>`).join('');
 
 }
-$('#game-wrapper').classList.toggle('toolbar-hidden',!isDrawer||state.phase!=='drawing');$('#game-rate').style.display=!isDrawer&&state.phase==='drawing'&&!votePending&&!Object.hasOwn(state.likes||{},me)?'flex':'none';
+$('#game-canvas').classList.toggle('is-drawing',isDrawer&&state.phase==='drawing');$('#game-wrapper').classList.toggle('toolbar-hidden',!isDrawer||state.phase!=='drawing');$('#game-rate').style.display=!isDrawer&&state.phase==='drawing'&&!votePending&&!Object.hasOwn(state.likes||{},me)?'flex':'none';
 if(!snapshot)return;
 for(const remote of state.strokes||[]){const local=localInk.get(remote.id);if(local?.finished&&remote.points.length>=local.points.length)localInk.delete(remote.id)}
 const key=JSON.stringify(state.strokes);if(key!==renderKey){renderKey=key;redraw()}
@@ -368,7 +391,7 @@ function transmit(line) {
 canvas.oncontextmenu=e=>e.preventDefault();
 canvas.onpointerdown=e=>{
   if(stroke||!state||state.phase!=='drawing'||state.drawerId!==session.playerId)return;
-  e.preventDefault();
+  if(e.pointerType!=='touch')e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
   stroke={turnId:state.turnId,id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,frame:0};
   // Wait for touch movement or release before committing a mark. A second
@@ -430,13 +453,13 @@ $('.dislike').onclick=()=>vote(-1);
 function closeModal(){$('#modal').style.display='none'}
 function modal(title,html){$('#modal').style.display='flex';$('#modal .modal-title .text').textContent=title;$('#modal .modal-content').innerHTML=html;$('#modal .close').onclick=closeModal}
 $('#modal').onclick=e=>{if(e.target.id==='modal'||e.target.classList.contains('modal-wrapper'))closeModal()};
-function playerModal(id){selectedPlayer=id;const p=state.players.find(p=>p.id===id);if(!p)return;const me=id===session.playerId,host=state.hostId===session.playerId;modal(p.name,`<div class="player-card">${avatarHTML(p.avatar)}<strong>${esc(p.name)}</strong></div><div class="modal-actions">${!me?`${host?'<button data-moderate="kick">Kick</button><button data-moderate="ban">Ban</button>':''}<button data-moderate="votekick">Votekick</button><button id="mute-player">${muted.has(id)?'Unmute':'Mute'}</button><button id="report-player">Report</button>`:''}<button id="invite-player">Click to copy Invite</button>${me?'<button id="leave-room">Leave room</button>':''}</div>`);$$('[data-moderate]').forEach(b=>b.onclick=()=>{action(b.dataset.moderate,{targetId:id});closeModal()});$('#invite-player').onclick=copyInvite;if(me)$('#leave-room').onclick=()=>leave();if(!me){$('#mute-player').onclick=()=>{muted.has(id)?muted.delete(id):muted.add(id);closeModal();update(state)};$('#report-player').onclick=()=>{modal('Report player',`<p>Please select the reasons for your report</p>${['Inappropriate Messages / Drawings','Spam','Botting / Cheating'].map(r=>`<label class="report-row">${r}<input type="checkbox" value="${r}"></label>`).join('')}<button id="submit-report">Report</button>`);$('#submit-report').onclick=()=>{const reason=$$('#modal input:checked').map(el=>el.value).join(', ');if(!reason)return toast('Choose a reason first.');action('report',{targetId:id,reason});closeModal();toast('Report recorded for this room.')}}}}
+function playerModal(id){selectedPlayer=id;const p=state.players.find(p=>p.id===id);if(!p)return;const me=id===session.playerId,host=state.hostId===session.playerId;modal(p.name,`<div class="player-card">${avatarHTML(p.avatar)}<strong>${esc(p.name)}</strong></div><div class="modal-actions">${!me?`${host?'<button data-moderate="kick">Kick</button><button data-moderate="ban">Ban</button>':''}<button data-moderate="votekick">Votekick</button><button id="mute-player">${muted.has(id)?'Unmute':'Mute'}</button><button id="report-player">Report</button>`:''}<button id="invite-player">Click to copy Invite</button>${me?'<button id="leave-room">Leave room</button>':''}</div>`);$$('[data-moderate]').forEach(b=>b.onclick=()=>{action(b.dataset.moderate,{targetId:id});closeModal()});$('#invite-player').onclick=copyInvite;if(me)$('#leave-room').onclick=()=>leave();if(!me){$('#mute-player').onclick=()=>{muted.has(id)?muted.delete(id):muted.add(id);closeModal();update(state)};$('#report-player').onclick=()=>{modal('Report player',`<p>Please select the reasons for your report</p>${['Inappropriate Messages / Drawings','Spam','Botting / Cheating'].map(r=>`<label class="report-row">${r}<input type="checkbox" value="${r}"></label>`).join('')}<button id="submit-report">Report</button>`);$('#submit-report').onclick=()=>{const reason=$$('#modal input:checked').map(el=>el.value).join(', ');if(!reason){$('#submit-report').textContent='Choose a reason first';return}action('report',{targetId:id,reason}).then(result=>{if(result){closeModal();toast('Report recorded for this room.')}else $('#submit-report').textContent='Retry report'})}}}}
 function savePrefs(){store.set('preferences',prefs);document.documentElement.dataset.theme=prefs.dark?'dark':'';$('#game').classList.toggle('mobile-input-top',prefs.chatPosition==='top')}
 function settingsModal(){modal('Settings',`<div class="settings-form"><h3>Volume <span id="volume-value">${prefs.volume}%</span></h3><input id="pref-volume" type="range" min="0" max="100" value="${prefs.volume}" aria-label="Volume"><h3>Hotkeys <button id="reset-keys">Reset</button></h3>${Object.entries(prefs.keys).map(([k,v])=>`<label>${k[0].toUpperCase()+k.slice(1)}<input class="hotkey-input" data-key="${k}" value="${esc(v)}" maxlength="1" aria-label="${k} hotkey"></label>`).join('')}<h3>Miscellaneous</h3><label>Dark theme<input id="pref-dark" type="checkbox" ${prefs.dark?'checked':''}></label><label>Brush Pressure Sensitivity<select id="pref-pressure"><option value="false">Off</option><option value="true" ${prefs.pressure?'selected':''}>On</option></select></label><label>Mobile Chat Input Layout<select id="pref-chat"><option value="bottom">Bottom</option><option value="top" ${prefs.chatPosition==='top'?'selected':''}>Top</option></select></label><label>Mobile Chat Bubbles<select id="pref-bubbles">${['Enabled','Disabled while drawing','Disabled'].map((s,i)=>`<option value="${i}" ${prefs.bubbles===i?'selected':''}>${s}</option>`).join('')}</select></label><label>Mobile Keyboard (Experimental)<select id="pref-keyboard"><option value="false">Disabled</option><option value="true" ${prefs.keyboard?'selected':''}>Enabled</option></select></label><button id="leave-settings">Leave room</button></div>`);
 $('#pref-volume').oninput=e=>{prefs.volume=+e.target.value;$('#volume-value').textContent=`${prefs.volume}%`;savePrefs()};$('#pref-dark').onchange=e=>{prefs.dark=e.target.checked;savePrefs()};$('#pref-pressure').onchange=e=>{prefs.pressure=e.target.value==='true';savePrefs()};$('#pref-chat').onchange=e=>{prefs.chatPosition=e.target.value;savePrefs()};$('#pref-bubbles').onchange=e=>{prefs.bubbles=+e.target.value;savePrefs()};$('#pref-keyboard').onchange=e=>{prefs.keyboard=e.target.value==='true';savePrefs();keyboard()};$$('[data-key]').forEach(el=>el.onchange=()=>{prefs.keys[el.dataset.key]=el.value.toLowerCase();savePrefs()});$('#reset-keys').onclick=()=>{prefs.keys={pen:'b',fill:'f',undo:'u',clear:'c'};savePrefs();settingsModal()};$('#leave-settings').onclick=()=>leave();}
 $('#game-settings').onclick=settingsModal;$('#game-settings').setAttribute('role','button');$('#game-settings').tabIndex=0;$('#game-settings').setAttribute('aria-label','Settings');$('#game-settings').onkeydown=e=>{if(e.key==='Enter')settingsModal()};
 function keyboard(){const el=$('#game-keyboard');el.style.display=prefs.keyboard&&session?'block':'none';$('.keys',el).innerHTML='qwertyuiopasdfghjklzxcvbnm'.split('').concat(['Space','⌫','Enter']).map(k=>`<button>${k}</button>`).join('');$$('button',el).forEach(b=>b.onclick=()=>{const input=$('#game-chat input');if(b.textContent==='Enter')input.form.requestSubmit();else if(b.textContent==='⌫')input.value=input.value.slice(0,-1);else input.value+=b.textContent==='Space'?' ':b.textContent;input.dispatchEvent(new Event('input'))})}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();return}if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;const key=e.key.toLowerCase();if(key===prefs.keys.pen)$('[data-tool="pen"]').click();if(key===prefs.keys.fill)$('[data-tool="fill"]').click();if(key===prefs.keys.undo){e.preventDefault();$('#undo').click()}if(key===prefs.keys.clear)$('#clear').click()});
-const voice=createRoomVoice((type,payload)=>api('/api/action',{...session,type,...payload}),toast);
+const voice=createRoomVoice((type,payload)=>api('/api/action',{...session,type,...payload}));
 savePrefs();keyboard();redraw();
 try{const saved=JSON.parse(sessionStorage.getItem('skribblSession'));if(saved&&new URLSearchParams(location.search).get('room')===saved.roomId){const response=await fetch(`/api/state?room=${saved.roomId}&player=${saved.playerId}&token=${saved.token}`);if(response.ok){session=saved;connect()}else sessionStorage.removeItem('skribblSession')}}catch{}

@@ -17,24 +17,24 @@ await page.locator('#button-start-game').waitFor({state:'visible'});
 await page.locator('#button-start-game').click();
 await page.locator('#game-canvas .words button').first().click();
 await page.waitForFunction(()=>document.querySelector('#game-canvas .overlay-content').style.top==='-100%');
-await page.locator('.canvas-zoom-controls').waitFor({state:'visible'});
-let rect=await page.locator('#game-canvas').boundingBox();
+const rect=await page.locator('#game-canvas').boundingBox();
 const cy=rect.y+rect.height*.5,cx=rect.x+rect.width*.5;
-await touch('touchStart',[[cx-35,cy]]);
-await touch('touchStart',[[cx-35,cy],[cx+35,cy]]);
-await touch('touchMove',[[cx-70,cy],[cx+70,cy]]);
-await touch('touchEnd',[]);
-assert.ok(Number(await page.locator('#game-canvas').getAttribute('data-zoom'))>1.8,'pinch zoom increases scale');
-await page.waitForTimeout(200);
-assert.equal((await state()).strokes.length,0,'pinch must not leave a drawing mark');
-const before=await page.locator('canvas').getAttribute('style');
-await touch('touchStart',[[cx-40,cy]]);await touch('touchStart',[[cx-40,cy],[cx+40,cy]]);await touch('touchMove',[[cx-15,cy+20],[cx+65,cy+20]]);await touch('touchEnd',[]);
-assert.notEqual(await page.locator('canvas').getAttribute('style'),before,'two fingers pan zoomed canvas');
-await page.waitForTimeout(200);assert.equal((await state()).strokes.length,0,'pan must not leave a drawing mark');
+async function pinch(from,to){
+  await touch('touchStart',[[cx-from,cy],[cx+from,cy]]);
+  for(let n=1;n<=12;n++){
+    const span=from+(to-from)*n/12;
+    await touch('touchMove',[[cx-span,cy],[cx+span,cy]]);
+  }
+  await touch('touchEnd',[]);
+}
+await pinch(30,100);
+const scale=await page.evaluate(()=>visualViewport.scale);
+assert.ok(scale>1.3,'canvas pinch must magnify the page: '+scale);
+await pinch(120,18);
+await page.waitForFunction(()=>visualViewport.scale<1.05);
+assert.equal((await state()).strokes.length,0,'page zoom leaves no drawing marks');
 await touch('touchStart',[[cx,cy]]);await touch('touchMove',[[cx+15,cy+10]]);await touch('touchEnd',[]);
-await page.waitForTimeout(200);assert.equal((await state()).strokes.length,1,'one finger draws after gesture');
-const stroke=(await state()).strokes[0];assert.ok(stroke.points.every(p=>p.x>=0&&p.x<=800&&p.y>=0&&p.y<=600),'zoomed drawing uses canvas coordinates');
-await page.locator('[data-zoom="reset"]').click();assert.equal(await page.locator('#game-canvas').getAttribute('data-zoom'),'1');
+await page.waitForTimeout(200);assert.equal((await state()).strokes.length,1,'one finger draws after page zoom');
 await page.screenshot({path:'docs/research/mobile-pinch-drawing.png'});
 await page.locator('#game-chat input').focus();
 await page.setViewportSize({width:390,height:430});
@@ -46,6 +46,6 @@ assert.ok(geometry.canvas.height>=80,'canvas has a usable minimum size');assert.
 await page.screenshot({path:'docs/research/mobile-keyboard-visible.png'});
 await page.locator('#game-chat input').blur();await page.setViewportSize({width:390,height:844});await page.waitForFunction(()=>!document.documentElement.classList.contains('mobile-keyboard-open'));
 assert.deepEqual(errors,[]);
-console.log('PASS: pinch zoom, two-finger pan, no pinch marks, drawing after zoom, zoom reset, keyboard viewport canvas/input visibility, no JS errors.');
+console.log('PASS: native page zoom in and out from the canvas, no pinch marks, one-finger drawing, keyboard viewport canvas/input visibility, no JS errors.');
 console.log('Limit: keyboard occlusion emulated by visual viewport resize; physical iOS/Android verification still required.');
 }finally{await browser.close();server.closeAllConnections();await new Promise(ok=>server.close(ok))}

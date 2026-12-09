@@ -37,6 +37,21 @@ await check('opt-in voice exchanges audio tracks and supports mute and leave',as
 });
 await check('host settings synchronize',async()=>{await host.locator('#item-settings-rounds').selectOption('2');await guest.waitForFunction(()=>document.querySelector('#item-settings-rounds').value==='2')});
 await check('lobby chat reaches other player',async()=>{await guest.locator('#game-chat input').fill('hello Alice');await guest.locator('#game-chat input').press('Enter');await host.waitForFunction(()=>document.querySelector('#game-chat .chat-content').textContent.includes('hello Alice'))});
+await check('duplicate Start taps and stale start responses stay quiet',async()=>{
+  let requests=0;
+  await host.route('**/api/action',async route=>{
+    if(route.request().postDataJSON().type!=='start')return route.continue();
+    requests++;
+    await new Promise(resolve=>setTimeout(resolve,120));
+    await route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({error:'Cannot start'})});
+  });
+  try{
+    await host.locator('#button-start-game').evaluate(button=>{button.click();button.click()});
+    await host.waitForFunction(()=>!document.querySelector('#button-start-game').disabled);
+    assert.equal(requests,1);
+    assert.equal(await host.locator('#toast.show').filter({hasText:'Cannot start'}).count(),0);
+  }finally{await host.unroute('**/api/action');}
+});
 await host.locator('#button-start-game').click();await host.locator('#game-canvas .words .word').first().waitFor({state:'visible'});const word=await host.locator('#game-canvas .words .word').first().innerText();await host.locator('#game-canvas .words .word').first().click();
 await host.waitForFunction(()=>document.querySelector('#game-canvas .overlay-content').style.top==='-100%');
 await check('word hidden from guesser',async()=>{assert.notEqual(await guest.locator('#game-word .word').innerText(),word);assert.equal(await host.locator('#game-word .word').innerText(),word)});

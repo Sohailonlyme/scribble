@@ -1,8 +1,3 @@
-#game-canvas canvas{transform-origin:0 0}
-.canvas-zoom-controls{display:none;position:absolute;left:6px;bottom:6px;z-index:8;gap:2px;filter:drop-shadow(0 1px 2px #0004)}
-.canvas-zoom-controls button{min-width:32px;height:32px;padding:0 6px;background:#fff;color:#18244b;font:700 13px Nunito,sans-serif;touch-action:manipulation}
-.canvas-zoom-controls button:disabled{opacity:.65}
-@media(pointer:coarse),(max-width:700px){.canvas-zoom-controls{display:flex}#game-canvas:has(.overlay.show) .canvas-zoom-controls{display:none}}
 /* Keep the 4:3 board independent of the roster and message history. */
 #game-chat .ad-2{display:none}
 #game-chat,#game-players,#game-canvas,#game-toolbar{min-height:0;min-width:0}
@@ -11,11 +6,11 @@
 #game-canvas .group-settings .value{min-width:0}
 #game-canvas .group-settings select{min-width:0}
 #game-canvas .group-customwords textarea{min-height:0}
-#game-canvas .words{overflow:auto;max-height:75%;touch-action:pan-y}
+#game-canvas .words{overflow:auto;max-height:75%;touch-action:pan-y pinch-zoom}
 #game-canvas .words .word{max-width:96%;overflow-wrap:anywhere}
 #game-canvas .reveal{max-width:96%;max-height:95%;min-height:0}
 #game-canvas .reveal p{text-align:center;overflow-wrap:anywhere}
-#game-canvas .reveal .player-container{min-height:0;touch-action:pan-y}
+#game-canvas .reveal .player-container{min-height:0;touch-action:pan-y pinch-zoom}
 #game-canvas .result{font-size:clamp(11px,2.5cqw,16px);gap:1.6cqw;padding:2cqw}
 #game-canvas .result .message{height:auto;font-size:1.55em;max-width:100%;white-space:nowrap}
 #game-canvas .winner-name,#game-canvas .podests strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -23,7 +18,7 @@
 #game-canvas .podests .avatar-container{width:13cqw;height:13cqw}
 #game-canvas .podests .border{padding:1cqw 0;font-size:.95em}
 #game-canvas .podest-1 .border{padding:2cqw 0}
-#game-canvas .ranks{min-height:0;overflow:auto;gap:.25em 1em;touch-action:pan-y}
+#game-canvas .ranks{min-height:0;overflow:auto;gap:.25em 1em;touch-action:pan-y pinch-zoom}
 #game-canvas .ranks:empty{display:none}
 @container (max-width:600px){
   #game-canvas .room{font-size:clamp(10px,2.7cqw,14px);padding:3px;gap:3px}
@@ -127,31 +122,39 @@ body.in-game{min-height:0}
   #game-chat .chat-content{grid-area:chat;height:auto;min-height:0;background:var(--paper);color:var(--ink);border-radius:3px}
   #game-chat .chat-form{grid-area:input}
 }
-/* During editing the grid is anchored to the visible screen above the OS keyboard. */
-html.mobile-keyboard-open,html.mobile-keyboard-open body.in-game{overflow:hidden;overscroll-behavior:none}
+/* Keep the pre-keyboard game geometry. Short screens can pan through it
+   while the native text field stays pinned to the visual viewport. */
+html.mobile-keyboard-open,html.mobile-keyboard-open body.in-game{overflow:hidden}
 html.mobile-keyboard-open #game{
-  position:fixed;left:0;top:var(--visible-game-top);width:100%;height:var(--visible-game-height);
-  padding:0 env(safe-area-inset-right) 0 env(safe-area-inset-left);margin:0;overflow:hidden
+  position:fixed;inset:var(--visible-game-top) 0 auto;margin:0;width:100%;
+  height:calc(var(--visible-game-height) - 44px);overflow:auto;overscroll-behavior:contain;
+  padding-bottom:0;overflow-anchor:none;display:block!important
 }
 html.mobile-keyboard-open #game-wrapper,html.mobile-keyboard-open #game-wrapper.toolbar-hidden{
-  width:100%;height:100%;min-height:0;gap:3px;font-size:14px;align-content:stretch;
-  grid-template-columns:minmax(0,1fr);
-  grid-template-rows:minmax(0,3fr) minmax(0,2fr) 44px;
-  grid-template-areas:'canvas' 'chat' 'input'
+  grid-template-columns:var(--saved-grid-template-columns);
+  grid-template-rows:var(--saved-grid-template-rows);
+  grid-template-areas:var(--saved-grid-template-areas);
+  gap:var(--saved-row-gap) var(--saved-column-gap);font-size:var(--saved-font-size);
+  --bar:var(--saved-bar-height);--tools:var(--saved-tools-height);
+  height:auto;min-height:100%;align-content:start;margin-inline:auto
 }
-html.mobile-keyboard-open #game :is(#game-logo,#game-bar,#game-players,#game-players-footer,#game-toolbar,#game-keyboard,.canvas-zoom-controls){display:none}
-html.mobile-keyboard-open #game-canvas{
-  align-self:center;justify-self:center;height:auto;width:min(100%,var(--typing-board-width));aspect-ratio:4/3
-}
+html.mobile-keyboard-open #game-logo{display:var(--saved-logo-display)}
+html.mobile-keyboard-open #game-bar{height:var(--saved-bar-height)}
+html.mobile-keyboard-open #game-canvas{width:var(--saved-canvas-width);height:var(--saved-canvas-height);justify-self:center;align-self:start}
 html.mobile-keyboard-open #game-chat{display:contents}
-html.mobile-keyboard-open #game-chat .chat-content{
-  grid-area:chat;min-height:0;height:auto;overflow-y:auto;background:var(--paper);color:var(--ink);border-radius:3px
+html.mobile-keyboard-open #game-chat .chat-content,html.mobile-keyboard-open #game-players{max-height:var(--panel-room);min-height:0;overflow-y:auto}
+html.mobile-keyboard-open #game-chat .chat-content{grid-area:chat;height:auto;background:var(--paper);color:var(--ink)}
+html.mobile-keyboard-open #game-chat .chat-form{
+  position:fixed;z-index:40;top:calc(var(--visible-game-top) + var(--visible-game-height) - 44px);height:44px;
+  left:env(safe-area-inset-left);right:env(safe-area-inset-right);display:flex;align-items:center;
+  gap:4px;padding:2px;background:var(--paper)
 }
-html.mobile-keyboard-open #game-chat .chat-form{display:flex;grid-area:input;align-items:center;gap:4px;padding:2px;background:var(--paper)}
 html.mobile-keyboard-open #game-chat input{font-size:16px;min-width:0;height:100%}
 html.mobile-keyboard-open #game-chat .chat-send{display:block;align-self:stretch;padding:0 12px;background:var(--blue)}
 html.mobile-keyboard-open #game-chat .characters{display:none}
-html.mobile-keyboard-open.keyboard-wide #game-wrapper,html.mobile-keyboard-open.keyboard-wide #game-wrapper.toolbar-hidden{
-  grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) 44px;
-  grid-template-areas:'canvas chat' 'canvas input'
-}
+
+#join-status:empty,#room-start-status:empty{display:none}
+
+/* A single finger draws; two fingers zoom the whole page natively. */
+#game-canvas.is-drawing canvas{touch-action:pinch-zoom}
+@media(max-aspect-ratio:1){#game-rate{top:6px;right:6px;bottom:auto}}
