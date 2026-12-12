@@ -27,12 +27,43 @@ try{
     const before=await geometry();
     await input.tap();
     await input.fill('draft '+width);
-    await page.setViewportSize({width,height:visible});
+    // Safari can pan the visual viewport without resizing the page layout.
+    if(width===390){
+      await page.evaluate(height=>{
+        Object.defineProperties(visualViewport,{
+          height:{configurable:true,value:height},
+          offsetTop:{configurable:true,value:72}
+        });
+        visualViewport.dispatchEvent(new Event('resize'));
+      },visible);
+    }else await page.setViewportSize({width,height:visible});
     await page.waitForFunction(()=>document.documentElement.classList.contains('mobile-keyboard-open'));
+    await page.keyboard.insertText('!');
+    assert.equal(await input.inputValue(),'draft '+width+'!');
+    await page.keyboard.press('Backspace');
+    for(const control of [input,page.getByRole('button',{name:'Send',exact:true})]){
+      const issue=await control.evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        const hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+        if(!el.contains(hit))return 'covered by '+hit?.outerHTML.slice(0,80);
+        const bottom=visualViewport.offsetTop+visualViewport.height;
+        if(rect.top<visualViewport.offsetTop||Math.abs(rect.bottom-bottom)>6)return 'off keyboard edge';
+        for(let parent=el.parentElement;parent&&parent!==document.body;parent=parent.parentElement){
+          const css=getComputedStyle(parent);
+          if(css.display==='contents'||css.overflowY==='visible')continue;
+          const bounds=parent.getBoundingClientRect();
+          if(rect.bottom>bounds.bottom+1||rect.top<bounds.top-1)return 'outside '+parent.id;
+        }
+        return null;
+      });
+      assert.equal(issue,null);
+    }
     assert.equal(await input.inputValue(),'draft '+width);
     assert.ok(await input.evaluate(el=>el===document.activeElement));
     const after=await geometry();
     for(const i of [0,1]){
+      const offset=await page.evaluate(()=>visualViewport.offsetTop);
+      after[i].y-=offset;
       for(const key of ['x','y','w','h'])assert.ok(Math.abs(before[i][key]-after[i][key])<=2,JSON.stringify({width,visible,before,after}));
     }
     assert.ok(after[2].h>=32&&after[3].h>=36);
@@ -45,7 +76,13 @@ try{
     assert.ok(await page.locator('.chat-content p').last().evaluate(el=>el.getBoundingClientRect().bottom<=el.parentElement.getBoundingClientRect().bottom+2));
     await input.fill('enter '+width);await input.press('Enter');
     await page.locator('.chat-content p').filter({hasText:'enter '+width}).waitFor();
-    await input.blur();await page.setViewportSize({width,height});
+    await input.blur();
+    if(width===390)await page.evaluate(()=>{
+      delete visualViewport.height;
+      delete visualViewport.offsetTop;
+      visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await page.setViewportSize({width,height});
     await page.waitForFunction(()=>!document.documentElement.classList.contains('mobile-keyboard-open'));
   }
   assert.deepEqual(errors,[]);
