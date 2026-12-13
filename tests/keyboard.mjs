@@ -20,6 +20,14 @@ try{
   for(const [width,height,visible] of [[320,568,258],[390,844,420],[430,932,500],[844,390,180],[768,1024,570]]){
     await page.setViewportSize({width,height});
     await page.waitForTimeout(100);
+    if(width===430){
+      await page.locator('#game-settings').tap();
+      await page.locator('#pref-chat').selectOption('top');
+      await page.locator('#modal .close').tap();
+      const roster=await page.locator('#game-players').boundingBox();
+      const field=await input.boundingBox();
+      assert.ok(field.y+field.height<=roster.y,'top input sits above players and messages');
+    }
     const geometry=()=>page.evaluate(()=>['#game-bar','#game-canvas','#game-players','.chat-content'].map(s=>{
       const r=document.querySelector(s).getBoundingClientRect();
       return {x:r.x,y:r.y,w:r.width,h:r.height};
@@ -67,6 +75,21 @@ try{
       for(const key of ['x','y','w','h'])assert.ok(Math.abs(before[i][key]-after[i][key])<=2,JSON.stringify({width,visible,before,after}));
     }
     assert.ok(after[2].h>=32&&after[3].h>=36);
+    if(width<height){
+      // A full swipe should reveal chat, even if the keyboard leaves too
+      // little room to show the roster and the entire canvas together.
+      const panelsVisible=await page.evaluate(()=>{
+        const game=document.querySelector('#game');
+        game.scrollTop=game.scrollHeight;
+        const top=game.getBoundingClientRect().top;
+        const bottom=document.querySelector('.chat-form').getBoundingClientRect().top;
+        return ['#game-players','.chat-content'].every(selector=>{
+          const rect=document.querySelector(selector).getBoundingClientRect();
+          return Math.min(rect.bottom,bottom)-Math.max(rect.top,top)>=36;
+        });
+      });
+      assert.ok(panelsVisible,'a full swipe exposes players and messages above the input');
+    }
     await page.locator('#game-players .player').first().scrollIntoViewIfNeeded();
     assert.ok(await input.evaluate(el=>el===document.activeElement));
     assert.ok(await input.evaluate(el=>el.getBoundingClientRect().bottom<=visualViewport.offsetTop+visualViewport.height+1));

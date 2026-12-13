@@ -45,6 +45,28 @@ test('a middle drawer leaving gives the next seat its turn',()=>{
   const {room,engine,leave}=startRoom();
   engine.next(room);
   leave('B');
-  engine.advancePhase(room);
+  assert.equal(room.phase,'choosing');
+  assert.ok(!room.messages.some(m=>m.kind==='answer'));
   assert.equal(room.drawerId,'C');
+});
+
+test('private previews require consent and stay between the drawer and viewer for this turn',async()=>{
+  const {room,engine}=startRoom();
+  room.private=true;
+  room.settings.customwords='private pool';
+  const [host,viewer,other]=room.players.values();
+  assert.equal(engine.view(room,viewer).settings.customwords,'');
+  assert.equal(engine.view(room,host).settings.customwords,'private pool');
+  const offer={type:'signal',previewTurn:room.turnId,targetId:viewer.id,description:{type:'offer',sdp:'test'}};
+  await engine.action(room,host,{type:'direct',enabled:true});
+  await assert.rejects(engine.action(room,host,offer));
+  await engine.action(room,viewer,{type:'direct',enabled:true});
+  await engine.action(room,other,{type:'direct',enabled:true});
+  await assert.rejects(engine.action(room,other,offer));
+  await engine.action(room,host,offer);
+  assert.equal(engine.view(room,viewer).signals.length,1);
+  assert.equal(engine.view(room,other).signals.length,0);
+  await assert.rejects(engine.action(room,host,{...offer,previewTurn:null}));
+  engine.next(room);
+  await assert.rejects(engine.action(room,host,offer));
 });

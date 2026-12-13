@@ -1,5 +1,8 @@
-// Audio travels over the peer connections. The game server only relays connection details.
-export function createRoomVoice(send) {
+import {encodeInkStart} from './ink.js';
+
+// Reuse voice connections. With separate consent in a private room, the
+// current drawer and each viewer can also connect without microphone access.
+export function createRoomVoice(send,receivePreview) {
   const controls = document.createElement('div');
   controls.className = 'voice-controls';
   controls.innerHTML = '<button class="voice-toggle" aria-label="Room voice chat" aria-expanded="false">Voice</button><div class="voice-menu" hidden><strong>Room voice chat</strong><small role="status">Microphone off</small><button class="voice-join">Join voice</button><button class="voice-mute" hidden>Mute mic</button><div class="voice-audio"></div></div>';
@@ -10,7 +13,7 @@ export function createRoomVoice(send) {
   const mute = controls.querySelector('.voice-mute');
   const status = controls.querySelector('small');
   const peers = new Map(), seen = new Set();
-  let mic, me, players = [], generation = 0, processing = Promise.resolve();
+  let mic, me, generation = 0;
   let audioContext, meterTimer, lastVoice = false, lastSignal = 0, lastLoud = 0;
   function announce(active) {
     const now = Date.now();
@@ -51,17 +54,43 @@ export function createRoomVoice(send) {
     const peer = peers.get(id);
     if (!peer) return;
     peer.pc.onicecandidate = null;
+    if(peer.channel)peer.channel.onmessage=null;
     peer.pc.close();
-    peer.audio.remove();
+    peer.audio?.remove();
     peers.delete(id);
   }
-  function reset() {
+  function preview(line){
+    if(!peers.size||line.tool==='fill'||navigator.connection?.saveData)return;
+    const end=line.points.length;
+    if(line.previewEnd===end)return;
+    const now=performance.now();
+    // Limit fan-out on a phone in a full room. A dropped preview is repaired
+    // by the normal WebSocket stream, so never queue behind audio or old ink.
+    clearTimeout(line.previewTimer);
+    const wait=Math.max(12,peers.size*3)-(now-(line.previewTime||0));
+    if(!line.finished&&line.previewEnd&&wait>0){
+      line.previewTimer=setTimeout(()=>preview(line),Math.ceil(wait));
+      return;
+    }
+    let data;
+    for(const {channel} of peers.values()){
+      if(channel?.readyState!=='open'||channel.bufferedAmount)continue;
+      if(!data){
+        const start=Math.max(0,end-12,(line.previewEnd||0)-1);
+        data=encodeInkStart(line.turnId,{...line,points:line.points.slice(start)},end);
+        line.previewTime=now;
+        line.previewEnd=end;
+      }
+      try{channel.send(data);}catch{ /* Voice may close during a stroke. */ }
+    }
+  }
+  function reset(voiceOnly=false) {
     generation++;
     stopMeter();
     mic?.getTracks().forEach(track => track.stop());
     mic = null;
-    for (const id of peers.keys()) removePeer(id);
-    seen.clear();
+    for(const [id,peer] of peers)if(!voiceOnly||!peer.previewTurn)removePeer(id);
+    if(!voiceOnly)seen.clear();
     status.textContent = 'Microphone off';
     join.textContent = 'Join voice';
     join.disabled = false;
@@ -74,11 +103,11 @@ export function createRoomVoice(send) {
   toggle.onclick = () => {
     menu.hidden = !menu.hidden;
     toggle.setAttribute('aria-expanded', String(!menu.hidden));
-    for (const {audio} of peers.values()) audio.play().catch(() => {});
+    for (const {audio} of peers.values()) audio?.play().catch(() => {});
   };
   join.onclick = async () => {
     if (mic) {
-      reset();
+      reset(true);
       await send('voice', {enabled:false}).catch(() => {status.textContent='Voice connection interrupted.'});
       return;
     }
@@ -101,7 +130,7 @@ export function createRoomVoice(send) {
       status.textContent = 'Microphone on';
     } catch (error) {
       if (request !== generation) return;
-      reset();
+      reset(true);
       toggle.click();
       status.textContent = error.name === 'NotAllowedError' ? 'Microphone permission denied. Allow it in your browser to join.' : 'Could not connect the microphone. Check your input and try again.';
     } finally { if(request === generation) join.disabled = false; }
@@ -114,63 +143,97 @@ export function createRoomVoice(send) {
     mute.textContent = track.enabled ? 'Mute mic' : 'Unmute mic';
     status.textContent = track.enabled ? 'Microphone on' : 'Microphone muted';
   };
-  function peerFor(id) {
-    if (peers.has(id)) return peers.get(id);
+  function createPeer(id,previewTurn) {
     const pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
-    const audio = document.createElement('audio');
-    audio.autoplay = true;
-    audio.setAttribute('playsinline','');
-    controls.querySelector('.voice-audio').append(audio);
-    const peer = {pc,audio,pending:[],offered:false};
+    const peer={pc,previewTurn,pending:[],queue:Promise.resolve()};
     peers.set(id,peer);
-    for (const track of mic.getAudioTracks()) pc.addTrack(track,mic);
-    pc.ontrack = event => {
-      audio.srcObject = event.streams[0] || new MediaStream([event.track]);
-      audio.play().catch(() => { status.textContent='Tap Voice to enable room audio.'; });
+    peer.signal=payload=>{
+      if(peers.get(id)===peer)return send('signal',{targetId:id,previewTurn,...payload});
     };
-    pc.onicecandidate = ({candidate}) => {
-      if(candidate && mic) send('signal',{targetId:id,candidate:candidate.toJSON()}).catch(() => {});
+    function attach(channel){
+      if(channel.label!=='ink-preview-v1'||peer.channel)return channel.close();
+      peer.channel=channel;
+      channel.binaryType='arraybuffer';
+      channel.onmessage=event=>{
+        if(peers.get(id)===peer)receivePreview(id,event.data);
+      };
+    }
+    if(me<id){
+      try{attach(pc.createDataChannel('ink-preview-v1',{ordered:false,maxRetransmits:0}));}
+      catch{ /* Audio-only implementations use the normal game stream. */ }
+    }else pc.ondatachannel=event=>attach(event.channel);
+    if(!previewTurn){
+      const audio=document.createElement('audio');
+      peer.audio=audio;
+      audio.autoplay=true;
+      audio.setAttribute('playsinline','');
+      controls.querySelector('.voice-audio').append(audio);
+      for(const track of mic.getAudioTracks())pc.addTrack(track,mic);
+      pc.ontrack=event=>{
+        audio.srcObject=event.streams[0]||new MediaStream([event.track]);
+        audio.play().catch(()=>{status.textContent='Tap Voice to enable room audio.';});
+      };
+      pc.onconnectionstatechange=()=>{
+        if(pc.connectionState==='failed')status.textContent='Could not reach a player. Leave and rejoin voice to retry.';
+      };
+    }
+    pc.onicecandidate=({candidate})=>{
+      if(candidate)peer.signal({candidate:candidate.toJSON()})?.catch(()=>{});
     };
-    pc.onconnectionstatechange = () => {
-      if(pc.connectionState==='failed') status.textContent='Could not reach a player. Leave and rejoin voice to retry.';
-    };
+    // Signal each connection independently so a slow viewer cannot block others.
+    if(me<id)enqueue(peer,async()=>{
+      await pc.setLocalDescription(await pc.createOffer());
+      await peer.signal({description:pc.localDescription.toJSON()});
+    });
     return peer;
   }
-  async function sync(signals, version) {
-    if(!mic || version!==generation) return;
-    for(const player of players.filter(p => p.voice && p.id!==me)) {
-      const peer=peerFor(player.id);
-      if(me<player.id && !peer.offered) {
-        peer.offered=true;
-        await peer.pc.setLocalDescription(await peer.pc.createOffer());
-        await send('signal',{targetId:player.id,description:peer.pc.localDescription.toJSON()});
+  function enqueue(peer,task){
+    peer.queue=peer.queue.then(task).catch(()=>{
+      if(!peer.previewTurn&&mic&&peer.pc.signalingState!=='closed'){
+        status.textContent='Voice connection interrupted. Rejoin to retry.';
       }
-    }
-    for(const message of signals) {
-      if(!mic || version!==generation || seen.has(message.id) || !players.some(p=>p.id===message.from && p.voice)) continue;
-      seen.add(message.id);
-      const {pc,pending}=peerFor(message.from);
-      if(message.description) {
-        await pc.setRemoteDescription(message.description);
-        for(const candidate of pending.splice(0)) await pc.addIceCandidate(candidate);
-        if(message.description.type==='offer') {
-          await pc.setLocalDescription(await pc.createAnswer());
-          await send('signal',{targetId:message.from,description:pc.localDescription.toJSON()});
-        }
-      } else if(message.candidate) {
-        if(pc.remoteDescription) await pc.addIceCandidate(message.candidate);
-        else pending.push(message.candidate);
+    });
+  }
+  async function applySignal(peer,message){
+    const {pc,pending}=peer;
+    if(message.description){
+      await pc.setRemoteDescription(message.description);
+      for(const candidate of pending.splice(0))await pc.addIceCandidate(candidate);
+      if(message.description.type==='offer'){
+        await pc.setLocalDescription(await pc.createAnswer());
+        await peer.signal({description:pc.localDescription.toJSON()});
       }
+    }else if(message.candidate){
+      if(pc.remoteDescription)await pc.addIceCandidate(message.candidate);
+      else pending.push(message.candidate);
     }
   }
   function update(room,id) {
     me=id;
-    players=room.players;
-    if(!mic) return;
-    for(const key of peers.keys()) if(!players.some(p=>p.id===key && p.voice)) removePeer(key);
-    const version=generation;
-    processing=processing.then(()=>sync(room.signals||[],version)).catch(()=>{if(mic) status.textContent='Voice connection interrupted. Rejoin to retry.';});
+    if(!window.RTCPeerConnection)return;
+    const self=room.players.find(player=>player.id===me);
+    const direct=self?.direct&&room.private&&['choosing','drawing'].includes(room.phase);
+    const desired=new Map();
+    for(const player of room.players){
+      if(player.id===me)continue;
+      if(mic&&self?.voice&&player.voice)desired.set(player.id,null);
+      else if(direct&&player.direct&&(room.drawerId===me||room.drawerId===player.id)){
+        desired.set(player.id,room.turnId);
+      }
+    }
+    for(const [key,peer] of peers)if(desired.get(key)!==peer.previewTurn)removePeer(key);
+    for(const [key,turn] of desired){
+      if(peers.has(key))continue;
+      try{createPeer(key,turn);}catch{removePeer(key);}
+    }
+    for(const message of room.signals||[]){
+      const peer=peers.get(message.from);
+      if(!peer||peer.previewTurn!==(message.previewTurn||null)||seen.has(message.id))continue;
+      seen.add(message.id);
+      if(seen.size>400)seen.delete(seen.values().next().value);
+      enqueue(peer,()=>applySignal(peer,message));
+    }
   }
-  window.addEventListener('pagehide',reset);
-  return {update,reset};
+  window.addEventListener('pagehide',()=>reset());
+  return {update,reset,preview};
 }

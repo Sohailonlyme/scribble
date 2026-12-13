@@ -1,5 +1,5 @@
 import {WebSocketServer,WebSocket} from 'ws';
-import {encodeInk,decodeInk} from './public/ink.js';
+import {encodeInk,encodeInkStart,decodeInk} from './public/ink.js';
 import http from 'node:http';
 import {readFile,appendFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
@@ -15,14 +15,17 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
    let data,packed;
    const wireText=()=>data??=JSON.stringify({...packet,revision:r.revision});
    const part=packet?.type==='ink'&&packet.stroke;
-   const packable=part?.offset>0&&part.points.every(p=>Number.isInteger(p.x)&&Number.isInteger(p.y));
+   // Older clients may use arbitrary stroke ids or fractional coordinates.
+   const packable=part&&(part.offset||/^[0-9a-f]{32}$/.test(part.id))&&
+     part.points.every(p=>Number.isInteger(p.x)&&Number.isInteger(p.y));
    for(const player of r.players.values()){
      if(eligible&&!eligible(player))continue;
      for(const client of player.streams){
        if(client.writableLength>4*1024*1024){client.destroy();continue;}
-       if(packet&&(client.incremental||client.send&&packet.type==='ink')){
-         if(client.packed&&packable){
-           packed??=encodeInk(part.offset,part.points,r.revision);
+       const incremental=packet?.type==='edit'?client.inkVersion===2:client.incremental;
+       if(packet&&(incremental||client.send&&packet.type==='ink')){
+         if(packable&&client.inkVersion>=(part.offset?1:2)){
+           packed??=part.offset?encodeInk(part.offset,part.points,r.revision):encodeInkStart(r.turnId,part,r.revision);
            client.send(packed);
          }else if(client.send)client.send(wireText());
          else client.write(`event: packet\ndata: ${wireText()}\n\n`);
@@ -41,6 +44,10 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
  function ink(r,delta){
    const {id,offset,points}=delta;
    if(points.length)broadcast(r,false,{type:'ink',stroke:offset?{id,offset,points}:delta});
+ }
+ function canvasEdited(r,edit){
+   // Older clients still need the full snapshot after an undo or clear.
+   broadcast(r,true,{type:'edit',edit,turnId:r.turnId});
  }
  function speaking(r,p,active){
    broadcast(r,false,{type:'speaking',id:p.id,active});
@@ -63,8 +70,10 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
      for(const item of r.messages.slice(start)){
        broadcast(r,false,{type:'chat',message:clientMessage(item)},x=>visibleTo(item,x));
      }
+   }else if(b.type==='undo'||b.type==='clear'){
+     canvasEdited(r,b.type);
    }else if(b.type!=='leave'){
-     broadcast(r,['undo','clear'].includes(b.type));
+     broadcast(r);
    }
  }
  const sockets=new WebSocketServer({noServer:true,maxPayload:64000});
@@ -80,6 +89,13 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
    socket.alive=true;
    socket.on('pong',()=>{socket.alive=true;});
    let room,player,activeStroke,activeTurn;
+   function acceptStroke(stroke,turnId){
+     if(turnId&&turnId!==room.turnId)throw Error('Turn expired');
+     const delta=draw(room,player,stroke);
+     activeStroke=room.strokes.at(-1);
+     activeTurn=room.turnId;
+     ink(room,delta);
+   }
    const authTimeout=setTimeout(()=>socket.terminate(),10000);
    const client={
      send(data){
@@ -98,11 +114,12 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
    socket.on('message',(raw,binary)=>{
      try{
        if(binary){
-         if(!player||!client.packed||room.players.get(player.id)!==player||activeTurn!==room.turnId||room.strokes.at(-1)!==activeStroke)throw Error('Stroke expired');
-         const {offset,points}=decodeInk(new DataView(raw.buffer,raw.byteOffset,raw.byteLength));
-         if(!offset||!activeStroke||activeStroke.tool==='fill')throw Error('Invalid continuation');
+         if(!player||!client.inkVersion||room.players.get(player.id)!==player)throw Error('Invalid session');
+         const part=decodeInk(new DataView(raw.buffer,raw.byteOffset,raw.byteLength));
+         if(!part.offset&&client.inkVersion===2)return acceptStroke(part,part.turnId);
+         if(!part.offset||!activeStroke||activeStroke.tool==='fill'||activeTurn!==room.turnId||room.strokes.at(-1)!==activeStroke)throw Error('Invalid continuation');
          const {id,color,width,tool}=activeStroke;
-         ink(room,draw(room,player,{id,color,width,tool,offset,points}));
+         ink(room,draw(room,player,{id,color,width,tool,offset:part.offset,points:part.points}));
          return;
        }
        const data=JSON.parse(raw);
@@ -112,22 +129,22 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
          if(!member||member.token!==data.token)return socket.close(1008);
          clearTimeout(authTimeout);
          player=member;
-         client.packed=data.inkVersion===1;
+         client.inkVersion=[1,2].includes(data.inkVersion)?data.inkVersion:0;
          client.incremental=data.liveVersion===2;
+         const direct=room.private&&client.inkVersion===2&&data.direct===true;
+         const changed=!!player.direct!==direct;
+         player.direct=direct;
          player.streams.add(client);
-         client.send(JSON.stringify({type:'state',state:view(room,player),inkVersion:client.packed?1:0}));
+         client.send(JSON.stringify({type:'state',state:view(room,player),inkVersion:client.inkVersion}));
+         if(changed)broadcast(room,false,null,peer=>peer!==player);
          return;
        }
        if(room.players.get(player.id)!==player)return socket.close(1008);
        if(data.type==='draw'){
-         if(data.turnId&&data.turnId!==room.turnId)throw Error('Turn expired');
-         const delta=draw(room,player,data.stroke);
-         activeStroke=room.strokes.at(-1);
-         activeTurn=room.turnId;
-         ink(room,delta);
+         acceptStroke(data.stroke,data.turnId);
        }else if(data.type==='undo'||data.type==='clear'){
          editCanvas(room,player,data.type);
-         broadcast(room,true);
+         canvasEdited(room,data.type);
        }
      }catch{
        if(!player)return socket.close(1008);

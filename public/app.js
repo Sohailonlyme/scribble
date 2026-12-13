@@ -1,5 +1,6 @@
 import './mobile.js';
-import {encodeInk,decodeInk} from './ink.js';
+import {encodeInk,encodeInkStart,decodeInk} from './ink.js';
+import {createInkPreview} from './preview.js';
 import {createRoomVoice} from './voice.js';
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -50,8 +51,10 @@ function resumeInk(){
       continue;
     }
     line.sent=state.strokes.find(s=>s.id===id)?.points.length||0;
-    transmit(line);
   }
+  // Reconcile all cursors before sending any buffered strokes on the new socket.
+  if(window.WebSocket&&stream instanceof WebSocket)flushInk();
+  else for(const line of localInk.values())transmit(line);
 }
 function connect(fallback=false,attempt=0) {
   stream?.close();
@@ -90,13 +93,15 @@ function connect(fallback=false,attempt=0) {
     socket.binaryType='arraybuffer';
     let ready=false;
     const timeout=setTimeout(()=>socket.close(),10000);
-    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2,inkVersion:1}));
+    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2,inkVersion:2,direct:!!prefs.direct}));
     socket.onmessage=event=>{
       if(stream!==socket)return;
       clearTimeout(timeout);
       if(event.data instanceof ArrayBuffer){
-        const {revision,offset,points}=decodeInk(new DataView(event.data));
-        return receiveInk({revision,stroke:{id:state?.strokes.at(-1)?.id,offset,points}});
+        const {revision,turnId,...part}=decodeInk(new DataView(event.data));
+        if(part.offset)part.id=state?.strokes.at(-1)?.id;
+        else if(turnId!==state?.turnId)return;
+        return receiveInk({revision,stroke:part});
       }
       const packet=JSON.parse(event.data);
       if(packet.type==='removed')return leave(false);
@@ -106,7 +111,7 @@ function connect(fallback=false,attempt=0) {
       update(packet.state);
       if(!ready&&session===current){
         ready=true;
-        socket.packed=packet.inkVersion===1;
+        socket.inkVersion=packet.inkVersion||0;
         resumeInk();
       }
     };
@@ -134,21 +139,52 @@ function connect(fallback=false,attempt=0) {
   });
   stream.addEventListener('removed',()=>{if(current===session)leave(false)});
 }
-function leave(notify=true){chatQueue=Promise.resolve();voice.reset();localInk.clear();stroke=null;votePending=false;if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
+function leave(notify=true){chatQueue=Promise.resolve();voice.reset();preview.reset();localInk.clear();stroke=null;votePending=false;if(notify)action('leave');stream?.close();stream=null;session=null;state=null;sessionStorage.removeItem('skribblSession');history.replaceState(null,'','/');$('#home').style.display='flex';$('#game').style.display='none';document.body.classList.remove('in-game');keyboard();closeModal();}
 $('.button-play').onclick=()=>join(false);$('.button-create').onclick=()=>join(true);$('.input-name').onkeydown=e=>{if(e.key==='Enter')join(false)};
 $('#game-logo a').onclick=e=>{e.preventDefault();leave()};
 const settingMap={slots:'slots',language:'language',drawtime:'drawtime',rounds:'rounds',mode:'mode',wordcount:'wordcount',hints:'hints',customwords:'customwords',customwordsonly:'customOnly'};
-for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.onchange=()=>{let value=el.type==='checkbox'?el.checked:el.value;if(key==='language')value=+el.value;if(['slots','drawtime','rounds','wordcount','hints','mode'].includes(key))value=+value;action('settings',{settings:{[key]:value}})}}
-let starting=false;
+let lobby;
+function saveSettings(current){
+  current.queue=current.queue.then(async()=>{
+    if(current.session!==session||state?.phase!=='lobby')return;
+    const settings={...current.pending};
+    if(!Object.keys(settings).length)return;
+    if(!await action('settings',{settings}))return;
+    for(const [key,value] of Object.entries(settings)){
+      if(current.pending[key]===value)delete current.pending[key];
+    }
+  });
+  return current.queue;
+}
+for(const [id,key] of Object.entries(settingMap)){
+  const el=$(`#item-settings-${id}`);
+  el.onchange=()=>{
+    lobby.pending[key]=el.type==='checkbox'?el.checked:el.tagName==='SELECT'?Number(el.value):el.value;
+    saveSettings(lobby);
+  };
+}
 $('#button-start-game').onclick=async()=>{
-  if(starting||state?.phase!=='lobby'||state.hostId!==session?.playerId)return;
-  starting=true;
+  if(state?.phase!=='lobby'||state.hostId!==session?.playerId||lobby.starting)return;
+  const current=lobby;
+  current.starting=true;
   const button=$('#button-start-game');
   button.disabled=true;
+  for(const id of Object.keys(settingMap))$(`#item-settings-${id}`).disabled=true;
   $('#room-start-status').textContent='';
-  try{await action('start')}finally{
-    starting=false;
-    button.disabled=state?.phase!=='lobby'||state?.hostId!==session?.playerId;
+  try{
+    await saveSettings(current);
+    if(session!==current.session||state?.phase!=='lobby')return;
+    if(Object.keys(current.pending).length){
+      $('#room-start-status').textContent='Settings could not be saved. Tap Start to retry.';
+      return;
+    }
+    await action('start');
+  }finally{
+    current.starting=false;
+    if(session===current.session){
+      button.disabled=state?.phase!=='lobby'||state?.hostId!==session?.playerId;
+      for(const id of Object.keys(settingMap))$(`#item-settings-${id}`).disabled=button.disabled;
+    }
   }
 };
 async function copyInvite(){try{await navigator.clipboard.writeText(`${location.origin}/?room=${session.roomId}`);toast('Invite link copied!')}catch{$('#input-invite').select();document.execCommand('copy');toast('Invite link selected')}}
@@ -232,6 +268,14 @@ function receivePacket(packet){
   if(packet.type==='ink')return receiveInk(packet);
   state.revision=packet.revision;
   switch(packet.type){
+    case 'edit':
+      if(packet.turnId!==state.turnId)return;
+      if(packet.edit==='undo')state.strokes.pop();
+      else state.strokes=[];
+      preview.sync(state,true);
+      renderKey='';
+      redraw();
+      break;
     case 'tick':
       state.timeLeft=packet.timeLeft;
       $('#game-clock .text').textContent=state.timeLeft;
@@ -270,6 +314,7 @@ function update(next){if(state&&Number(next.revision)<Number(state.revision))ret
 if(previous && state.players.length!==previous.players.length)sound(state.players.length>previous.players.length?'join':'leave');
 if(previous && state.phase==='drawing' && state.timeLeft<=5 && state.timeLeft!==previous.timeLeft)sound('tick');
 if(previous && state.phase==='drawing' && state.players.some(p=>p.guessed&&!previous.players.find(q=>q.id===p.id)?.guessed))sound('playerGuessed');
+preview.sync(next,snapshot);
 voice.update(next,session.playerId);
 const me=session.playerId,drawer=state.players.find(p=>p.id===state.drawerId),isDrawer=state.drawerId===me,host=state.hostId===me;
 $('#game-clock .text').textContent=state.timeLeft??0;$('#game-round .text').textContent=`Round ${state.round||1} of ${state.settings.rounds}`;
@@ -281,8 +326,15 @@ const privateChat=(state.phase==='choosing'&&isDrawer)||
   (state.phase==='drawing'&&(isDrawer||state.players.find(p=>p.id===me)?.guessed));
 setChatAudience(privateChat);
 renderChat(previous?.messages.at(-1)?.id);
-for(const [id,key] of Object.entries(settingMap)){const el=$(`#item-settings-${id}`);el.disabled=!host;if(document.activeElement!==el){if(el.type==='checkbox')el.checked=!!state.settings[key];else if(key==='language'){el.value=state.settings.language}else el.value=state.settings[key]??''}}
-$('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=starting||!host||state.phase!=='lobby';$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
+if(lobby?.session!==session)lobby={session,queue:Promise.resolve(),pending:{},starting:false};
+for(const [id,key] of Object.entries(settingMap)){
+  const el=$(`#item-settings-${id}`);
+  el.disabled=!host||lobby.starting;
+  if(document.activeElement===el||Object.hasOwn(lobby.pending,key))continue;
+  if(el.type==='checkbox')el.checked=!!state.settings[key];
+  else el.value=state.settings[key]??'';
+}
+$('#input-invite').value=`${location.origin}/?room=${state.id||session.roomId}`;$('#button-start-game').disabled=lobby.starting||!host||state.phase!=='lobby';$('#button-start-game').textContent=host?'Start!':'Waiting for the owner…';
 const overlay=$('#game-canvas .overlay'),content=$('#game-canvas .overlay-content');const show=state.phase!=='drawing';overlay.classList.toggle('show',show);content.style.top=show?'0':'-100%';
 if(previous?.phase!==state.phase)$$('#game-canvas .overlay-content > div').forEach(el=>el.classList.remove('show'));$('#game-canvas .room').classList.toggle('show',state.phase==='lobby');
 if(state.phase==='choosing'&&(previous?.phase!=='choosing'||previous.drawerId!==state.drawerId||JSON.stringify(previous.choices)!==JSON.stringify(state.choices))){const text=$('#game-canvas .overlay-content > .text');text.classList.add('show');text.textContent=isDrawer?'Choose a word':`${drawer?.name||'A player'} is choosing a word!`;const words=$('#game-canvas .words');words.classList.add('show');words.innerHTML=(state.choices||[]).map(w=>`<button class="word">${esc(w)}</button>`).join('');$$('button',words).forEach(b=>b.onclick=()=>action('choose',{word:b.textContent}))}
@@ -297,15 +349,61 @@ for(const remote of state.strokes||[]){const local=localInk.get(remote.id);if(lo
 const key=JSON.stringify(state.strokes);if(key!==renderKey){renderKey=key;redraw()}
 }
 const canvas=$('#game-canvas canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
-function flood(x,y,hex){const img=ctx.getImageData(0,0,800,600),data=img.data;x=Math.max(0,Math.min(799,Math.round(x)));y=Math.max(0,Math.min(599,Math.round(y)));const idx=(y*800+x)*4,target=[...data.slice(idx,idx+4)],c=hex.match(/[a-f\d]{2}/gi)?.map(v=>parseInt(v,16))||[0,0,0];c[3]=255;if(c.every((v,i)=>v===target[i]))return;const stack=[y*800+x],seen=new Uint8Array(480000);while(stack.length){const p=stack.pop();if(seen[p])continue;seen[p]=1;const k=p*4;if(!target.every((v,i)=>Math.abs(data[k+i]-v)<24))continue;data.set(c,k);const px=p%800;if(px>0)stack.push(p-1);if(px<799)stack.push(p+1);if(p>=800)stack.push(p-800);if(p<479200)stack.push(p+800)}ctx.putImageData(img,0,0)}
-function paint(s,offset=0){if(s.tool==='fill'){const p=s.points[0];flood(p.x,p.y,s.color);return}ctx.strokeStyle=s.color;ctx.fillStyle=s.color;ctx.lineWidth=s.width;ctx.lineCap='round';ctx.lineJoin='round';if(!offset){ctx.beginPath();ctx.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);ctx.fill();}
+function flood(x,y,hex){
+  const {width,height}=canvas;
+  const image=ctx.getImageData(0,0,width,height);
+  const pixels=image.data;
+  const start=Math.min(height-1,Math.round(y))*width+Math.min(width-1,Math.round(x));
+  const target=pixels.slice(start*4,start*4+4);
+  const color=hex.match(/[a-f\d]{2}/gi).map(value=>parseInt(value,16));
+  color.push(255);
+  if(color.every((value,i)=>value===target[i]))return;
+
+  // Mark on insertion so even a full-board fill queues each pixel only once.
+  const seen=new Uint8Array(width*height);
+  const stack=new Uint32Array(width*height);
+  let size=0;
+  function add(index){
+    if(seen[index])return;
+    seen[index]=1;
+    const offset=index*4;
+    for(let i=0;i<4;i++)if(Math.abs(pixels[offset+i]-target[i])>=24)return;
+    stack[size++]=index;
+  }
+  add(start);
+  while(size){
+    const index=stack[--size];
+    const offset=index*4;
+    for(let i=0;i<4;i++)pixels[offset+i]=color[i];
+    const column=index%width;
+    if(column>0)add(index-1);
+    if(column<width-1)add(index+1);
+    if(index>=width)add(index-width);
+    if(index<seen.length-width)add(index+width);
+  }
+  ctx.putImageData(image,0,0);
+}
+function paint(s,offset=0,context=ctx){
+  const first=s.points[0];
+  if(s.tool==='fill')return flood(first.x,first.y,s.color);
+  context.strokeStyle=s.color;
+  context.fillStyle=s.color;
+  context.lineWidth=s.width;
+  context.lineCap='round';
+  context.lineJoin='round';
+  if(!offset){
+    context.beginPath();
+    context.arc(first.x,first.y,s.width/2,0,Math.PI*2);
+    context.fill();
+  }
   for(let i=Math.max(1,offset);i<s.points.length;i++){
-    ctx.beginPath();
-    ctx.moveTo(s.points[i-1].x,s.points[i-1].y);
-    ctx.lineTo(s.points[i].x,s.points[i].y);
-    ctx.stroke();
+    context.beginPath();
+    context.moveTo(s.points[i-1].x,s.points[i-1].y);
+    context.lineTo(s.points[i].x,s.points[i].y);
+    context.stroke();
   }
 }
+const preview=createInkPreview(canvas,paint);
 const localInk=new Map();
 let drawingQueue=Promise.resolve(), votePending=false;
 function redraw(){
@@ -337,7 +435,10 @@ function receiveInk({stroke:part,revision}){
   const local=localInk.get(part.id);
   if(local){
     if(local.finished&&line.points.length===local.points.length)localInk.delete(part.id);
-  }else paint(line,part.offset);
+  }else{
+    paint(line,part.offset);
+    preview.confirm(line);
+  }
 }
 let inkTimer=0;
 function flushInk(force=false){
@@ -349,13 +450,16 @@ function flushInk(force=false){
     while(line.sent<line.points.length){
       // Leave points in the stroke while the radio drains. The next frame
       // then carries a batch instead of adding more tiny frames to the queue.
-      if(!force&&socket.bufferedAmount>4096){
-        inkTimer=setTimeout(flushInk,24);
+      if(!force&&socket.bufferedAmount>512){
+        inkTimer=setTimeout(flushInk,12);
         return;
       }
       const offset=line.sent;
       const points=line.points.slice(offset,offset+300);
-      if(offset&&socket.packed&&socket.strokeId===line.id){
+      if(!offset&&socket.inkVersion===2){
+        socket.send(encodeInkStart(line.turnId,{...line,points}));
+        socket.strokeId=line.id;
+      }else if(offset&&socket.inkVersion&&socket.strokeId===line.id){
         socket.send(encodeInk(offset,points));
       }else{
         socket.send(JSON.stringify({type:'draw',turnId:line.turnId,
@@ -370,6 +474,7 @@ function transmit(line) {
   if(awaitingSnapshot)return;
   if(window.WebSocket&&stream instanceof WebSocket){
     flushInk();
+    if(line===stroke&&stream.inkVersion===2&&line.sent===line.points.length)voice.preview(line);
     return;
   }
   if(line.queued || line.sent>=line.points.length)return;
@@ -393,29 +498,49 @@ canvas.onpointerdown=e=>{
   if(stroke||!state||state.phase!=='drawing'||state.drawerId!==session.playerId)return;
   if(e.pointerType!=='touch')e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
-  stroke={turnId:state.turnId,id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.max(2,size*e.pressure*2):size,tool,sent:0,frame:0};
+  const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
+  stroke={turnId:state.turnId,id,pointer:e.pointerId,points:[point(e)],color:e.button===2?secondary:color,width:prefs.pressure&&e.pointerType==='pen'?Math.min(64,Math.max(2,size*e.pressure*2)):size,tool,sent:0};
   // Wait for touch movement or release before committing a mark. A second
   // fingertip may be starting a pinch, including when the fill tool is selected.
-  if(e.pointerType!=='touch'){localInk.set(stroke.id,stroke);paint(stroke);if(tool==='fill')finishStroke();else transmit(stroke);}
+  if(e.pointerType!=='touch'){
+    if(tool==='fill')return finishStroke();
+    localInk.set(stroke.id,stroke);
+    transmit(stroke);
+    paint(stroke);
+  }
 };
 canvas.onpointermove=e=>{
   if(!stroke||e.pointerId!==stroke.pointer||stroke.tool==='fill')return;
   const p=point(e),last=stroke.points.at(-1);
   if(Math.hypot(p.x-last.x,p.y-last.y)<2)return;
   if(!localInk.has(stroke.id)){localInk.set(stroke.id,stroke);paint(stroke);}
-  stroke.points.push(p);paint(stroke,stroke.points.length-1);
-  if(!stroke.frame&&performance.now()-(stroke.lastFlush||0)>=16){
-    stroke.lastFlush=performance.now();
-    transmit(stroke);
-  }else if(!stroke.frame){
-    const line=stroke;
-    line.frame=requestAnimationFrame(()=>{line.frame=0;if(stroke===line){line.lastFlush=performance.now();transmit(line)}});
+  const line=stroke;
+  line.points.push(p);
+  // Send ordinary pointer events immediately. Coalesce only sub-6ms bursts
+  // from high-rate devices, without waiting for another display refresh.
+  const wait=6-(performance.now()-(line.lastFlush??0));
+  if(wait<=0){
+    clearTimeout(line.timer);
+    line.timer=0;
+    line.lastFlush=performance.now();
+    transmit(line);
+  }else if(!line.timer){
+    line.timer=setTimeout(()=>{
+      line.timer=0;
+      if(stroke!==line)return;
+      line.lastFlush=performance.now();
+      transmit(line);
+    },wait);
   }
+  paint(line,line.points.length-1);
 };
 function finishStroke(e){
   if(!stroke||(e&&e.pointerId!==stroke.pointer))return;
-  if(!localInk.has(stroke.id)){localInk.set(stroke.id,stroke);paint(stroke);}
+  clearTimeout(stroke.timer);
+  const unpainted=!localInk.has(stroke.id);
+  if(unpainted)localInk.set(stroke.id,stroke);
   stroke.finished=true;transmit(stroke);
+  if(unpainted)paint(stroke);
   if(state.strokes.at(-1)?.id===stroke.id&&state.strokes.at(-1).points.length===stroke.points.length)localInk.delete(stroke.id);
   stroke=null;renderKey='';
 }
@@ -432,7 +557,8 @@ $('.toolbar-group-tools').innerHTML='<button class="tool selected" data-tool="pe
 $('.toolbar-group-actions').innerHTML='<button class="tool" id="undo" title="Undo (U)" aria-label="Undo"><img src="/img/undo.gif" alt=""></button><button class="tool" id="clear" title="Clear canvas (C)" aria-label="Clear canvas"><img src="/img/clear.gif" alt=""></button>';
 $$('[data-tool]').forEach(el=>el.onclick=()=>{tool=el.dataset.tool;$$('[data-tool]').forEach(b=>b.classList.toggle('selected',b===el))});
 function editCanvas(type){
-  if(awaitingSnapshot)return;
+  if(awaitingSnapshot||state?.phase!=='drawing'||state.drawerId!==session?.playerId)return;
+  cancelTouch();
   if(window.WebSocket&&stream instanceof WebSocket&&stream.readyState===WebSocket.OPEN){
     flushInk(true);
     stream.send(JSON.stringify({type}));
@@ -455,11 +581,27 @@ function modal(title,html){$('#modal').style.display='flex';$('#modal .modal-tit
 $('#modal').onclick=e=>{if(e.target.id==='modal'||e.target.classList.contains('modal-wrapper'))closeModal()};
 function playerModal(id){selectedPlayer=id;const p=state.players.find(p=>p.id===id);if(!p)return;const me=id===session.playerId,host=state.hostId===session.playerId;modal(p.name,`<div class="player-card">${avatarHTML(p.avatar)}<strong>${esc(p.name)}</strong></div><div class="modal-actions">${!me?`${host?'<button data-moderate="kick">Kick</button><button data-moderate="ban">Ban</button>':''}<button data-moderate="votekick">Votekick</button><button id="mute-player">${muted.has(id)?'Unmute':'Mute'}</button><button id="report-player">Report</button>`:''}<button id="invite-player">Click to copy Invite</button>${me?'<button id="leave-room">Leave room</button>':''}</div>`);$$('[data-moderate]').forEach(b=>b.onclick=()=>{action(b.dataset.moderate,{targetId:id});closeModal()});$('#invite-player').onclick=copyInvite;if(me)$('#leave-room').onclick=()=>leave();if(!me){$('#mute-player').onclick=()=>{muted.has(id)?muted.delete(id):muted.add(id);closeModal();update(state)};$('#report-player').onclick=()=>{modal('Report player',`<p>Please select the reasons for your report</p>${['Inappropriate Messages / Drawings','Spam','Botting / Cheating'].map(r=>`<label class="report-row">${r}<input type="checkbox" value="${r}"></label>`).join('')}<button id="submit-report">Report</button>`);$('#submit-report').onclick=()=>{const reason=$$('#modal input:checked').map(el=>el.value).join(', ');if(!reason){$('#submit-report').textContent='Choose a reason first';return}action('report',{targetId:id,reason}).then(result=>{if(result){closeModal();toast('Report recorded for this room.')}else $('#submit-report').textContent='Retry report'})}}}}
 function savePrefs(){store.set('preferences',prefs);document.documentElement.dataset.theme=prefs.dark?'dark':'';$('#game').classList.toggle('mobile-input-top',prefs.chatPosition==='top')}
-function settingsModal(){modal('Settings',`<div class="settings-form"><h3>Volume <span id="volume-value">${prefs.volume}%</span></h3><input id="pref-volume" type="range" min="0" max="100" value="${prefs.volume}" aria-label="Volume"><h3>Hotkeys <button id="reset-keys">Reset</button></h3>${Object.entries(prefs.keys).map(([k,v])=>`<label>${k[0].toUpperCase()+k.slice(1)}<input class="hotkey-input" data-key="${k}" value="${esc(v)}" maxlength="1" aria-label="${k} hotkey"></label>`).join('')}<h3>Miscellaneous</h3><label>Dark theme<input id="pref-dark" type="checkbox" ${prefs.dark?'checked':''}></label><label>Brush Pressure Sensitivity<select id="pref-pressure"><option value="false">Off</option><option value="true" ${prefs.pressure?'selected':''}>On</option></select></label><label>Mobile Chat Input Layout<select id="pref-chat"><option value="bottom">Bottom</option><option value="top" ${prefs.chatPosition==='top'?'selected':''}>Top</option></select></label><label>Mobile Chat Bubbles<select id="pref-bubbles">${['Enabled','Disabled while drawing','Disabled'].map((s,i)=>`<option value="${i}" ${prefs.bubbles===i?'selected':''}>${s}</option>`).join('')}</select></label><label>Mobile Keyboard (Experimental)<select id="pref-keyboard"><option value="false">Disabled</option><option value="true" ${prefs.keyboard?'selected':''}>Enabled</option></select></label><button id="leave-settings">Leave room</button></div>`);
+function settingsModal(){
+  const directOption=state?.private&&session.transport==='ws'&&window.RTCPeerConnection?
+    `<label>Direct drawing<input id="pref-direct" type="checkbox" ${prefs.direct?'checked':''}></label>
+    <small>Both players can turn this on for faster previews in private rooms. This shares your IP address with the other player. No microphone needed.</small>`:'';
+  modal('Settings',`<div class="settings-form"><h3>Volume <span id="volume-value">${prefs.volume}%</span></h3><input id="pref-volume" type="range" min="0" max="100" value="${prefs.volume}" aria-label="Volume">${directOption}<h3>Hotkeys <button id="reset-keys">Reset</button></h3>${Object.entries(prefs.keys).map(([k,v])=>`<label>${k[0].toUpperCase()+k.slice(1)}<input class="hotkey-input" data-key="${k}" value="${esc(v)}" maxlength="1" aria-label="${k} hotkey"></label>`).join('')}<h3>Miscellaneous</h3><label>Dark theme<input id="pref-dark" type="checkbox" ${prefs.dark?'checked':''}></label><label>Brush Pressure Sensitivity<select id="pref-pressure"><option value="false">Off</option><option value="true" ${prefs.pressure?'selected':''}>On</option></select></label><label>Mobile Chat Input Layout<select id="pref-chat"><option value="bottom">Bottom</option><option value="top" ${prefs.chatPosition==='top'?'selected':''}>Top</option></select></label><label>Mobile Chat Bubbles<select id="pref-bubbles">${['Enabled','Disabled while drawing','Disabled'].map((s,i)=>`<option value="${i}" ${prefs.bubbles===i?'selected':''}>${s}</option>`).join('')}</select></label><label>Mobile Keyboard (Experimental)<select id="pref-keyboard"><option value="false">Disabled</option><option value="true" ${prefs.keyboard?'selected':''}>Enabled</option></select></label><button id="leave-settings">Leave room</button></div>`);
+const direct=$('#pref-direct');
+if(direct)direct.onchange=async()=>{
+  const current=session;
+  direct.disabled=true;
+  const saved=await action('direct',{enabled:direct.checked});
+  if(current!==session)return;
+  if(saved){
+    prefs.direct=direct.checked;
+    savePrefs();
+  }else direct.checked=!!prefs.direct;
+  direct.disabled=false;
+};
 $('#pref-volume').oninput=e=>{prefs.volume=+e.target.value;$('#volume-value').textContent=`${prefs.volume}%`;savePrefs()};$('#pref-dark').onchange=e=>{prefs.dark=e.target.checked;savePrefs()};$('#pref-pressure').onchange=e=>{prefs.pressure=e.target.value==='true';savePrefs()};$('#pref-chat').onchange=e=>{prefs.chatPosition=e.target.value;savePrefs()};$('#pref-bubbles').onchange=e=>{prefs.bubbles=+e.target.value;savePrefs()};$('#pref-keyboard').onchange=e=>{prefs.keyboard=e.target.value==='true';savePrefs();keyboard()};$$('[data-key]').forEach(el=>el.onchange=()=>{prefs.keys[el.dataset.key]=el.value.toLowerCase();savePrefs()});$('#reset-keys').onclick=()=>{prefs.keys={pen:'b',fill:'f',undo:'u',clear:'c'};savePrefs();settingsModal()};$('#leave-settings').onclick=()=>leave();}
 $('#game-settings').onclick=settingsModal;$('#game-settings').setAttribute('role','button');$('#game-settings').tabIndex=0;$('#game-settings').setAttribute('aria-label','Settings');$('#game-settings').onkeydown=e=>{if(e.key==='Enter')settingsModal()};
 function keyboard(){const el=$('#game-keyboard');el.style.display=prefs.keyboard&&session?'block':'none';$('.keys',el).innerHTML='qwertyuiopasdfghjklzxcvbnm'.split('').concat(['Space','⌫','Enter']).map(k=>`<button>${k}</button>`).join('');$$('button',el).forEach(b=>b.onclick=()=>{const input=$('#game-chat input');if(b.textContent==='Enter')input.form.requestSubmit();else if(b.textContent==='⌫')input.value=input.value.slice(0,-1);else input.value+=b.textContent==='Space'?' ':b.textContent;input.dispatchEvent(new Event('input'))})}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();return}if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;const key=e.key.toLowerCase();if(key===prefs.keys.pen)$('[data-tool="pen"]').click();if(key===prefs.keys.fill)$('[data-tool="fill"]').click();if(key===prefs.keys.undo){e.preventDefault();$('#undo').click()}if(key===prefs.keys.clear)$('#clear').click()});
-const voice=createRoomVoice((type,payload)=>api('/api/action',{...session,type,...payload}));
+const voice=createRoomVoice((type,payload)=>api('/api/action',{...session,type,...payload}),preview.receive);
 savePrefs();keyboard();redraw();
 try{const saved=JSON.parse(sessionStorage.getItem('skribblSession'));if(saved&&new URLSearchParams(location.search).get('room')===saved.roomId){const response=await fetch(`/api/state?room=${saved.roomId}&player=${saved.playerId}&token=${saved.token}`);if(response.ok){session=saved;connect()}else sessionStorage.removeItem('skribblSession')}}catch{}

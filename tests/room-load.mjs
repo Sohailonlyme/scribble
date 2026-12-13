@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createGameServer} from '../server.mjs';
-import {encodeInk,decodeInk} from '../public/ink.js';
+import {encodeInk,encodeInkStart,decodeInk} from '../public/ink.js';
 import {WebSocket} from 'ws';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -20,6 +20,7 @@ const act=(i,type,extra={})=>post('action',{...players[i].session,type,...extra}
 async function join(i){
   const session=await post('join',{name:'Player'+i,private:!i,room:players[0]?.session.roomId});
   const socket=new WebSocket(base.replace(/^http/,'ws')+'/api/live');
+  const inkVersion=i===1?1:i===2?0:2;
   const player={session,socket,ink:0,leak:false,seen:false};
   players[i]=player;
   socket.on('message',(raw,binary)=>{
@@ -28,13 +29,14 @@ async function join(i){
     if(raw.includes('secret-test'))player.seen=true;
     if(i>1&&player.seen)player.leak=true;
     if(packet.type==='ink'){
+      assert.equal(binary,inkVersion===2||inkVersion===1&&packet.stroke.offset>0);
       times.push(performance.now()-sent[packet.stroke.offset]);
       player.ink+=packet.stroke.points.length;
     }
     if(packet.state)player.state=packet.state;
   });
   await once(socket,'open');
-  socket.send(JSON.stringify({...session,liveVersion:2,inkVersion:1}));
+  socket.send(JSON.stringify({...session,liveVersion:2,inkVersion}));
   await once(socket,'message');
 }
 try{
@@ -62,9 +64,12 @@ try{
   const cpu=process.cpuUsage(),start=performance.now();
   measuring=true;
   const chats=[];
+  const first=encodeInkStart(artist.turnId,{
+    id:'1234567890abcdef1234567890abcdef',points:[{x:0,y:50}],width:4,color:'#000000',tool:'brush'
+  });
   for(let i=0;i<300;i++){
     sent.push(performance.now());
-    players[0].socket.send(i?encodeInk(i,[{x:i,y:50}]):JSON.stringify({type:'draw',stroke:{id:'load',offset:i,points:[{x:i,y:50}],width:4,color:'#000000'}}));
+    players[0].socket.send(i?encodeInk(i,[{x:i,y:50}]):first);
     if(i%10===0)chats.push(act(2+(i/10)%10,'chat',{text:'guess '+i}));
     await delay(16);
   }

@@ -44,8 +44,11 @@ body.in-game{min-height:0}
 #game-word .word{max-width:95%;overflow-wrap:anywhere;line-height:1.02}
 
 @media(max-aspect-ratio:1){
-  #game-wrapper{--bar:clamp(38px,10vw,60px);--tools:var(--bar);--board:min(75vw,calc(100% - var(--bar) - var(--tools) - 148px));grid-template-rows:var(--bar) var(--board) var(--tools) minmax(0,1fr) 40px;font-size:clamp(11px,2.7vw,16px);gap:2px}
-  #game-wrapper.toolbar-hidden{--tools:0px;grid-template-rows:var(--bar) var(--board) minmax(0,1fr) 40px}
+  #game-wrapper{--bar:clamp(38px,10vw,60px);--tools:var(--bar);--board:min(75vw,calc(100% - var(--bar) - var(--tools) - 148px));--chat-rows:minmax(0,1fr) 40px;grid-template-rows:var(--bar) var(--board) var(--tools) var(--chat-rows);font-size:clamp(11px,2.7vw,16px);gap:2px}
+  #game-wrapper.toolbar-hidden{--tools:0px;grid-template-rows:var(--bar) var(--board) var(--chat-rows)}
+  html:not(.mobile-keyboard-open) .mobile-input-top #game-wrapper{--chat-rows:40px minmax(0,1fr)}
+  html:not(.mobile-keyboard-open) .mobile-input-top #game-chat .chat-form{grid-row:-3/-2}
+  html:not(.mobile-keyboard-open) .mobile-input-top :is(#game-players,#game-chat .chat-content){grid-row:-2/-1}
   #game-canvas{height:100%;width:auto;max-width:100%;justify-self:center}
   #game-bar,#game-toolbar{height:var(--bar)}
   #game-word{margin:0 min(28vw,125px)}
@@ -112,7 +115,7 @@ body.in-game{min-height:0}
   #game-chat input{min-width:0;font-size:16px;height:100%}
   #game-chat .chat-send{display:block;align-self:stretch;padding:0 .6em;background:var(--blue);font-size:14px}
   #game-chat .characters{display:none}
-  #game-keyboard{display:none!important}
+  #game-keyboard,.settings-form label:has(#pref-keyboard){display:none!important}
 }
 @media(pointer:coarse) and (orientation:landscape){
   #game-chat .chat-form{min-height:42px}
@@ -145,7 +148,7 @@ html.mobile-keyboard-open #game-chat{display:contents}
 html.mobile-keyboard-open #game-chat .chat-content,html.mobile-keyboard-open #game-players{max-height:var(--panel-room);min-height:0;overflow-y:auto}
 html.mobile-keyboard-open #game-chat .chat-content{grid-area:chat;height:auto;background:var(--paper);color:var(--ink)}
 html.mobile-keyboard-open #game-chat .chat-form{
-  grid-column:1/-1;grid-row:-1;position:sticky;bottom:0;z-index:40;
+  grid-column:1/-1;grid-row:var(--composer-row);position:sticky;bottom:0;z-index:40;
   height:44px;min-width:0;display:flex;align-items:center;
   gap:4px;padding:2px;background:var(--paper)
 }

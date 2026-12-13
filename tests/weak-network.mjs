@@ -11,7 +11,8 @@ const [artist,guest]=pages;
 const errors=[];
 let drop,connections=0,binaryFrames=0;
 const legacy=process.argv.includes('--json');
-const deliveryTimes=[];
+const startTimes=[],continuationTimes=[],uploadBytes=[],viewerBytes=[];
+const p95=values=>Math.round(values.sort((a,b)=>a-b)[Math.floor(values.length*.95)]);
 const emitted=new Map();
 try{
   for(const page of pages){
@@ -36,15 +37,22 @@ try{
           const part=binary?decodeInk(new DataView(data.buffer,data.byteOffset,data.byteLength)):packet.stroke;
           if(part?.id)strokeId=part.id;
           const keys=part?part.points.map((_,i)=>strokeId+':'+(part.offset+i)):[];
-          if(page===artist&&destination===upstream)for(const key of keys)emitted.set(key,received);
+          if(page===artist&&destination===upstream&&part){
+            for(const key of keys)emitted.set(key,received);
+            if(!part.offset)uploadBytes.push(Buffer.byteLength(data));
+          }
           const sample=page===guest&&destination===client&&part;
-          if(sample&&binary)binaryFrames++;
+          if(sample&&binary&&part.offset)binaryFrames++;
+          if(sample&&!part.offset)viewerBytes.push(Buffer.byteLength(data));
           available=Math.max(Date.now(),available)+Buffer.byteLength(data)*1000/2048;
           const timer=setTimeout(()=>{
             timers.delete(timer);
             if(!closed){
               destination.send(data);
-              if(sample)for(const key of keys){if(emitted.has(key))deliveryTimes.push(performance.now()-emitted.get(key));}
+              if(sample)for(const [i,key] of keys.entries()){
+                const times=part.offset+i===0?startTimes:continuationTimes;
+                if(emitted.has(key))times.push(performance.now()-emitted.get(key));
+              }
             }
           },available-Date.now()+100);
           timers.add(timer);
@@ -82,6 +90,17 @@ try{
   const board=await artist.locator('canvas').boundingBox();
   const move=(x,y,steps=1)=>artist.mouse.move(board.x+x*board.width,board.y+y*board.height,{steps});
   const hasPixel=(page,x,y)=>page.waitForFunction(([x,y])=>document.querySelector('canvas').getContext('2d').getImageData(x,y,1,1).data[0]<100,[x,y]);
+  // Short marks pay the full stroke header cost each time. Start once both
+  // clients have received the drawing phase, so lobby traffic is excluded.
+  await guest.locator('#game-rate').waitFor();
+  for(let i=1;i<=8;i++){
+    await artist.mouse.click(board.x+board.width*i/10,board.y+board.height*.5);
+    await artist.waitForTimeout(40);
+  }
+  await hasPixel(guest,640,300);
+  assert.equal(startTimes.length,8);
+  console.log(legacy?'JSON':'Compact','8 rapid marks, p95 upload/viewer bytes per start',p95(uploadBytes),p95(viewerBytes),'delivery p95 ms',p95(startTimes));
+  assert.ok([...uploadBytes,...viewerBytes].every(bytes=>legacy?bytes>100:bytes<80),'stroke starts use the negotiated format');
   await move(.1,.25);await artist.mouse.down();await move(.72,.25,110);
   await hasPixel(guest,568,150);
   drop();
@@ -93,7 +112,7 @@ try{
   const images=await Promise.all(pages.map(p=>p.locator('canvas').evaluate(c=>c.toDataURL())));
   assert.equal(images[0],images[1]);
   assert.deepEqual(errors,[]);
-  deliveryTimes.sort((a,b)=>a-b);
-  console.log(legacy?'JSON':'Compact','simulated artist-to-viewer delivery p95 ms',Math.round(deliveryTimes[Math.floor(deliveryTimes.length*.95)]));
+  assert.ok(continuationTimes.length);
+  console.log(legacy?'JSON':'Compact','simulated continuation delivery p95 ms',p95(continuationTimes));
   console.log('PASS live ink before release, interrupted stroke, second stroke during recovery and pixel-identical canvases on a 2 KiB/s link');
 }finally{await browser.close();server.close();}

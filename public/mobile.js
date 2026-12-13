@@ -48,6 +48,14 @@ if(game&&canvas){
     for(const key of ['grid-template-columns','grid-template-rows','grid-template-areas','row-gap','column-gap','font-size']){
       wrapper.style.setProperty('--saved-'+key,grid.getPropertyValue(key));
     }
+    const stacked=grid.gridTemplateAreas.includes('input');
+    wrapper.style.setProperty('--composer-row',stacked?'input':'-1');
+    if(stacked){
+      // Keep the board and toolbar fixed, let chat absorb the keyboard resize.
+      const rows=grid.gridTemplateRows.split(' ');
+      rows.splice(-2,2,'minmax(64px,1fr)','44px');
+      wrapper.style.setProperty('--saved-grid-template-rows',rows.join(' '));
+    }
     for(const [name,el] of [['bar',document.querySelector('#game-bar')],['canvas',board],['tools',document.querySelector('#game-toolbar')]]){
       const box=el.getBoundingClientRect();
       wrapper.style.setProperty('--saved-'+name+'-height',box.height+'px');
@@ -79,7 +87,7 @@ if(game&&canvas){
       // Clip just the two scrollable panels when their usual space is covered.
       for(const el of [history,document.querySelector('#game-players')]){
         const y=el.getBoundingClientRect().top-game.getBoundingClientRect().top+game.scrollTop;
-        el.style.setProperty('--panel-room',Math.max(48,height-44-y)+'px');
+        el.style.setProperty('--panel-room',Math.max(64,height-44-y)+'px');
       }
     }else game.scrollTop=0;
   }

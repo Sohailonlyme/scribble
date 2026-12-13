@@ -51,12 +51,17 @@ try{
   await Promise.all([host,guest].map(page=>page.locator('.room.show').waitFor()));
   assert.deepEqual(await Promise.all([host,guest].map(session)),sessions);
   assert.equal(await host.locator('#game-players .player').count(),2);
-  for(const [key,value] of [['slots','10'],['rounds','4']]){
-    await host.locator('#item-settings-'+key).selectOption(value);
-    await guest.waitForFunction(([key,value])=>document.querySelector('#item-settings-'+key).value===value,[key,value]);
-  }
+  // A slow settings request must finish before an immediate tap on Start.
+  await host.route('**/api/action',async route=>{
+    if(route.request().postDataJSON().type==='settings')await new Promise(resolve=>setTimeout(resolve,350));
+    await route.continue();
+  });
+  await host.locator('#item-settings-slots').selectOption('10');
+  await host.locator('#item-settings-rounds').selectOption('4');
   await host.locator('#button-start-game').click();
   await host.locator('.words button').first().waitFor();
+  await guest.locator('.room.show').waitFor({state:'hidden'});
+  assert.equal(await guest.locator('#item-settings-slots').inputValue(),'10');
   assert.match(await guest.locator('#game-round').innerText(),/1 of 4/);
   assert.deepEqual(errors,[]);
   console.log('PASS choosing privacy, four turns, automatic return of both players to settings, new game with edited options');

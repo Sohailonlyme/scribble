@@ -14,7 +14,7 @@ export function createGameEngine({rooms,broadcast=()=>{},revealSeconds=5,report=
    return (!m.recipient||m.recipient===p.id)&&(!m.audience||m.audience.includes(p.id));
  }
  function clientMessage({audience,privateTurn,...item}){return item;}
- function view(r,p){return {id:r.id,revision:r.revision||0,private:r.private,hostId:r.hostId,players:[...r.players.values()].map(({token,streams,lastSeen,votes,identity,lastChat,speakingAt,...x})=>({...x,speaking:!!x.voice&&Date.now()-(speakingAt||0)<3500})),settings:r.settings,phase:r.phase,reason:r.reason,drawerId:r.drawerId,round:r.round,timeLeft:r.timeLeft,word:r.phase==='reveal'||r.phase==='results'||r.drawerId===p.id?r.word:'',mask:mask(r),turnId:r.turnId,choices:r.phase==='choosing'&&p.id===r.drawerId?r.choices:[],strokes:r.strokes,messages:r.messages.filter(m=>visibleTo(m,p)).map(clientMessage),likes:r.likes,signals:(r.signals||[]).filter(s=>s.to===p.id&&s.at>Date.now()-30000).map(({to,at,...s})=>s)};}
+ function view(r,p){return {id:r.id,revision:r.revision||0,private:r.private,hostId:r.hostId,players:[...r.players.values()].map(({token,streams,lastSeen,votes,identity,lastChat,speakingAt,...x})=>({...x,speaking:!!x.voice&&Date.now()-(speakingAt||0)<3500})),settings:p.id===r.hostId?r.settings:{...r.settings,customwords:''},phase:r.phase,reason:r.reason,drawerId:r.drawerId,round:r.round,timeLeft:r.timeLeft,word:r.phase==='reveal'||r.phase==='results'||r.drawerId===p.id?r.word:'',mask:mask(r),turnId:r.turnId,choices:r.phase==='choosing'&&p.id===r.drawerId?r.choices:[],strokes:r.strokes,messages:r.messages.filter(m=>visibleTo(m,p)).map(clientMessage),likes:r.likes,signals:(r.signals||[]).filter(s=>s.to===p.id&&s.at>Date.now()-30000).map(({to,at,...s})=>s)};}
  function reveal(r,reason='Time is up!'){r.reason=reason;r.phase='reveal';r.timeLeft=revealSeconds;message(r,`The word was '${r.word}'`,'answer');}
  function advancePhase(r){
    if(r.phase==='choosing')return choose(r,r.choices[0]);
@@ -44,7 +44,8 @@ export function createGameEngine({rooms,broadcast=()=>{},revealSeconds=5,report=
    message(r,`${p.name} left.`,'leave');
    if(r.hostId===p.id)r.hostId=r.players.keys().next().value;
    if(!r.players.size){rooms.delete(r.id);return;}
-   if(r.drawerId===p.id&&['choosing','drawing'].includes(r.phase))reveal(r,'The drawer left!');
+   if(r.drawerId===p.id&&r.phase==='choosing')next(r);
+   else if(r.drawerId===p.id&&r.phase==='drawing')reveal(r,'The drawer left!');
    else if(r.phase==='drawing'&&everyoneGuessed(r))reveal(r,'Everyone guessed the word!');
    broadcast(r);
  }
@@ -88,7 +89,23 @@ function editCanvas(r,p,type){
 async function applyAction(r,p,b){
  const host=p.id===r.hostId,drawer=p.id===r.drawerId;switch(b.type){case 'speaking':if(!p.voice)throw Error('Enable voice first');p.speakingAt=b.active?Date.now():0;break;
  case 'voice':p.voice=!!b.enabled;p.speakingAt=0;if(!p.voice)r.signals=(r.signals||[]).filter(s=>s.from!==p.id&&s.to!==p.id);break;
- case 'signal':{const target=r.players.get(b.targetId);if(!p.voice||!target?.voice||target.id===p.id)throw Error('Both peers must enable voice');const signal={id:id(),from:p.id,to:target.id,at:Date.now()};if(b.description){if(!['offer','answer'].includes(b.description.type)||typeof b.description.sdp!=='string'||b.description.sdp.length>30000)throw Error('Invalid session description');signal.description={type:b.description.type,sdp:b.description.sdp};}if(b.candidate){const c=b.candidate;if(typeof c.candidate!=='string'||c.candidate.length>2000)throw Error('Invalid candidate');signal.candidate={candidate:c.candidate,sdpMid:typeof c.sdpMid==='string'?c.sdpMid.slice(0,100):null,sdpMLineIndex:Number.isInteger(c.sdpMLineIndex)?c.sdpMLineIndex:null,usernameFragment:typeof c.usernameFragment==='string'?c.usernameFragment.slice(0,100):undefined};}if(!signal.description&&!signal.candidate)throw Error('Empty signal');r.signals=(r.signals||[]).filter(s=>s.at>Date.now()-30000).slice(-199);r.signals.push(signal);}break;
+ case 'direct':
+   if(!r.private)throw Error('Direct drawing requires a private room');
+   p.direct=!!b.enabled;
+   if(!p.direct)r.signals=(r.signals||[]).filter(s=>!s.previewTurn||(s.from!==p.id&&s.to!==p.id));
+   break;
+ case 'signal':{
+   const target=r.players.get(b.targetId);
+   if(!target||target===p)throw Error('Invalid peer');
+   const signal={id:id(),from:p.id,to:target.id,at:Date.now()};
+   if(b.previewTurn){
+     if(!r.private||!p.direct||!target.direct||b.previewTurn!==r.turnId||
+        !['choosing','drawing'].includes(r.phase)||![p.id,target.id].includes(r.drawerId)){
+       throw Error('Direct drawing unavailable');
+     }
+     signal.previewTurn=r.turnId;
+   }else if(!p.voice||!target.voice)throw Error('Both peers must enable voice');
+   if(b.description){if(!['offer','answer'].includes(b.description.type)||typeof b.description.sdp!=='string'||b.description.sdp.length>30000)throw Error('Invalid session description');signal.description={type:b.description.type,sdp:b.description.sdp};}if(b.candidate){const c=b.candidate;if(typeof c.candidate!=='string'||c.candidate.length>2000)throw Error('Invalid candidate');signal.candidate={candidate:c.candidate,sdpMid:typeof c.sdpMid==='string'?c.sdpMid.slice(0,100):null,sdpMLineIndex:Number.isInteger(c.sdpMLineIndex)?c.sdpMLineIndex:null,usernameFragment:typeof c.usernameFragment==='string'?c.usernameFragment.slice(0,100):undefined};}if(!signal.description&&!signal.candidate)throw Error('Empty signal');r.signals=(r.signals||[]).filter(s=>s.at>Date.now()-30000).slice(-199);r.signals.push(signal);}break;
  case 'settings':if(!host||r.phase!=='lobby')throw Error('Only the host can change lobby settings');{const s=b.settings||{};for(const [key,min,max] of [['slots',2,20],['drawtime',15,240],['rounds',2,10],['mode',0,2],['wordcount',1,5],['hints',0,5],['language',0,27]])if(key in s)r.settings[key]=Math.max(min,Math.min(max,Math.floor(Number(s[key])||min)));if('customwords'in s)r.settings.customwords=String(s.customwords).slice(0,20000);if('customOnly'in s)r.settings.customOnly=!!s.customOnly;}break;
  case 'start':if(!host||r.phase!=='lobby')throw Error('Cannot start');if(r.settings.customOnly&&r.settings.customwords.split(',').filter(x=>x.trim().length&&x.trim().length<=32).length<10)throw Error('Enter at least 10 custom words');for(const x of r.players.values())x.score=0;r.round=1;r.drawerId=null;next(r);break;
  case 'choose':if(!drawer||r.phase!=='choosing'||!r.choices.includes(b.word))throw Error('Invalid word');choose(r,b.word);break;
