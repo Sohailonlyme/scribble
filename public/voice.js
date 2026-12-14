@@ -1,7 +1,6 @@
 import {encodeInkStart} from './ink.js';
 
-// Reuse voice connections. With separate consent in a private room, the
-// current drawer and each viewer can also connect without microphone access.
+// Reuse voice connections when available. Drawing alone needs no microphone.
 export function createRoomVoice(send,receivePreview) {
   const controls = document.createElement('div');
   controls.className = 'voice-controls';
@@ -73,15 +72,15 @@ export function createRoomVoice(send,receivePreview) {
       return;
     }
     let data;
-    for(const {channel} of peers.values()){
-      if(channel?.readyState!=='open'||channel.bufferedAmount)continue;
+    for(const {channel,direct} of peers.values()){
+      if(!direct||channel?.readyState!=='open'||channel.bufferedAmount)continue;
       if(!data){
         const start=Math.max(0,end-12,(line.previewEnd||0)-1);
         data=encodeInkStart(line.turnId,{...line,points:line.points.slice(start)},end);
         line.previewTime=now;
         line.previewEnd=end;
       }
-      try{channel.send(data);}catch{ /* Voice may close during a stroke. */ }
+      try{channel.send(data);}catch{ /* The server already has this segment. */ }
     }
   }
   function reset(voiceOnly=false) {
@@ -155,7 +154,7 @@ export function createRoomVoice(send,receivePreview) {
       peer.channel=channel;
       channel.binaryType='arraybuffer';
       channel.onmessage=event=>{
-        if(peers.get(id)===peer)receivePreview(id,event.data);
+        if(peer.direct&&peers.get(id)===peer)receivePreview(id,event.data);
       };
     }
     if(me<id){
@@ -212,19 +211,20 @@ export function createRoomVoice(send,receivePreview) {
     me=id;
     if(!window.RTCPeerConnection)return;
     const self=room.players.find(player=>player.id===me);
-    const direct=self?.direct&&room.private&&['choosing','drawing'].includes(room.phase);
+    const direct=self?.direct&&['choosing','drawing'].includes(room.phase);
     const desired=new Map();
     for(const player of room.players){
       if(player.id===me)continue;
-      if(mic&&self?.voice&&player.voice)desired.set(player.id,null);
-      else if(direct&&player.direct&&(room.drawerId===me||room.drawerId===player.id)){
-        desired.set(player.id,room.turnId);
-      }
+      const audio=mic&&self?.voice&&player.voice;
+      const preview=direct&&player.direct&&(room.drawerId===me||room.drawerId===player.id);
+      if(audio||preview)desired.set(player.id,{turn:audio?null:room.turnId,preview});
     }
-    for(const [key,peer] of peers)if(desired.get(key)!==peer.previewTurn)removePeer(key);
-    for(const [key,turn] of desired){
-      if(peers.has(key))continue;
-      try{createPeer(key,turn);}catch{removePeer(key);}
+    for(const [key,peer] of peers)if(desired.get(key)?.turn!==peer.previewTurn)removePeer(key);
+    for(const [key,{turn,preview}] of desired){
+      try{
+        const peer=peers.get(key)||createPeer(key,turn);
+        peer.direct=preview;
+      }catch{removePeer(key);}
     }
     for(const message of room.signals||[]){
       const peer=peers.get(message.from);

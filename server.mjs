@@ -131,7 +131,7 @@ export function createGameServer({tickMs=1000,revealSeconds=5}={}){
          player=member;
          client.inkVersion=[1,2].includes(data.inkVersion)?data.inkVersion:0;
          client.incremental=data.liveVersion===2;
-         const direct=room.private&&client.inkVersion===2&&data.direct===true;
+         const direct=client.inkVersion===2&&data.direct===true;
          const changed=!!player.direct!==direct;
          player.direct=direct;
          player.streams.add(client);

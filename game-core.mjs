@@ -90,7 +90,6 @@ async function applyAction(r,p,b){
  const host=p.id===r.hostId,drawer=p.id===r.drawerId;switch(b.type){case 'speaking':if(!p.voice)throw Error('Enable voice first');p.speakingAt=b.active?Date.now():0;break;
  case 'voice':p.voice=!!b.enabled;p.speakingAt=0;if(!p.voice)r.signals=(r.signals||[]).filter(s=>s.from!==p.id&&s.to!==p.id);break;
  case 'direct':
-   if(!r.private)throw Error('Direct drawing requires a private room');
    p.direct=!!b.enabled;
    if(!p.direct)r.signals=(r.signals||[]).filter(s=>!s.previewTurn||(s.from!==p.id&&s.to!==p.id));
    break;
@@ -99,7 +98,7 @@ async function applyAction(r,p,b){
    if(!target||target===p)throw Error('Invalid peer');
    const signal={id:id(),from:p.id,to:target.id,at:Date.now()};
    if(b.previewTurn){
-     if(!r.private||!p.direct||!target.direct||b.previewTurn!==r.turnId||
+     if(!p.direct||!target.direct||b.previewTurn!==r.turnId||
         !['choosing','drawing'].includes(r.phase)||![p.id,target.id].includes(r.drawerId)){
        throw Error('Direct drawing unavailable');
      }

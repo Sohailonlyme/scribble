@@ -1,3 +1,10 @@
+#home .direct-option:not([hidden]){
+  display:flex;align-items:center;gap:9px;min-height:44px;margin:0 0 10px;
+  font-size:15px;font-weight:700;line-height:1.25;color:white;cursor:pointer
+}
+#home #home-direct{flex:none;width:19px;height:19px;margin:0;accent-color:var(--green)}
+#home .direct-option small{display:block;font-size:13px;font-weight:500;color:#e1eeff}
+
 /* Keep the 4:3 board independent of the roster and message history. */
 #game-chat .ad-2{display:none}
 #game-chat,#game-players,#game-canvas,#game-toolbar{min-height:0;min-width:0}

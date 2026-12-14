@@ -7,6 +7,15 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){localStorage.setItem(k,JSON.stringify(v))}};
 let avatar=store.get('avatar',[3,0,0]),session=null,state=null,stream=null,color='#000000',secondary='#ffffff',size=12,tool='pen',stroke=null,renderKey='',muted=new Set(),selectedPlayer=null;
 let prefs=store.get('preferences',{volume:70,dark:false,pressure:false,bubbles:0,keyboard:false,layout:'English',chatPosition:'bottom',keys:{pen:'b',fill:'f',undo:'u',clear:'c'}});
+// Existing profiles predate the switch. Preserve a player's explicit opt-out.
+prefs.direct??=true;
+const supportsDirect=!!(window.RTCPeerConnection&&window.WebSocket);
+const homeDirect=$('#home-direct');
+homeDirect.closest('label').hidden=!supportsDirect;
+homeDirect.onchange=()=>{
+  prefs.direct=homeDirect.checked;
+  savePrefs();
+};
 const avatarHTML=(a=[0,0,0],owner=false)=>`<div class="avatar">${['color','eyes','mouth'].map((k,i)=>`<div class="${k}" style="background-position:${(a[i]%10)*100/9}% ${Math.floor(a[i]/10)*100/9}%"></div>`).join('')}${owner?'<div class="owner"></div>':''}</div>`;
 function redrawAvatar(){ $('.avatar-customizer .container').innerHTML=avatarHTML(avatar);store.set('avatar',avatar);}
 $('.input-name').value=store.get('name','');$('.container-name-lang select').value=store.get('language','0');redrawAvatar();
@@ -93,7 +102,7 @@ function connect(fallback=false,attempt=0) {
     socket.binaryType='arraybuffer';
     let ready=false;
     const timeout=setTimeout(()=>socket.close(),10000);
-    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2,inkVersion:2,direct:!!prefs.direct}));
+    socket.onopen=()=>socket.send(JSON.stringify({...current,liveVersion:2,inkVersion:2,direct:supportsDirect&&prefs.direct}));
     socket.onmessage=event=>{
       if(stream!==socket)return;
       clearTimeout(timeout);
@@ -580,11 +589,16 @@ function closeModal(){$('#modal').style.display='none'}
 function modal(title,html){$('#modal').style.display='flex';$('#modal .modal-title .text').textContent=title;$('#modal .modal-content').innerHTML=html;$('#modal .close').onclick=closeModal}
 $('#modal').onclick=e=>{if(e.target.id==='modal'||e.target.classList.contains('modal-wrapper'))closeModal()};
 function playerModal(id){selectedPlayer=id;const p=state.players.find(p=>p.id===id);if(!p)return;const me=id===session.playerId,host=state.hostId===session.playerId;modal(p.name,`<div class="player-card">${avatarHTML(p.avatar)}<strong>${esc(p.name)}</strong></div><div class="modal-actions">${!me?`${host?'<button data-moderate="kick">Kick</button><button data-moderate="ban">Ban</button>':''}<button data-moderate="votekick">Votekick</button><button id="mute-player">${muted.has(id)?'Unmute':'Mute'}</button><button id="report-player">Report</button>`:''}<button id="invite-player">Click to copy Invite</button>${me?'<button id="leave-room">Leave room</button>':''}</div>`);$$('[data-moderate]').forEach(b=>b.onclick=()=>{action(b.dataset.moderate,{targetId:id});closeModal()});$('#invite-player').onclick=copyInvite;if(me)$('#leave-room').onclick=()=>leave();if(!me){$('#mute-player').onclick=()=>{muted.has(id)?muted.delete(id):muted.add(id);closeModal();update(state)};$('#report-player').onclick=()=>{modal('Report player',`<p>Please select the reasons for your report</p>${['Inappropriate Messages / Drawings','Spam','Botting / Cheating'].map(r=>`<label class="report-row">${r}<input type="checkbox" value="${r}"></label>`).join('')}<button id="submit-report">Report</button>`);$('#submit-report').onclick=()=>{const reason=$$('#modal input:checked').map(el=>el.value).join(', ');if(!reason){$('#submit-report').textContent='Choose a reason first';return}action('report',{targetId:id,reason}).then(result=>{if(result){closeModal();toast('Report recorded for this room.')}else $('#submit-report').textContent='Retry report'})}}}}
-function savePrefs(){store.set('preferences',prefs);document.documentElement.dataset.theme=prefs.dark?'dark':'';$('#game').classList.toggle('mobile-input-top',prefs.chatPosition==='top')}
+function savePrefs(){
+  homeDirect.checked=prefs.direct;
+  store.set('preferences',prefs);
+  document.documentElement.dataset.theme=prefs.dark?'dark':'';
+  $('#game').classList.toggle('mobile-input-top',prefs.chatPosition==='top');
+}
 function settingsModal(){
-  const directOption=state?.private&&session.transport==='ws'&&window.RTCPeerConnection?
+  const directOption=session.transport==='ws'&&supportsDirect?
     `<label>Direct drawing<input id="pref-direct" type="checkbox" ${prefs.direct?'checked':''}></label>
-    <small>Both players can turn this on for faster previews in private rooms. This shares your IP address with the other player. No microphone needed.</small>`:'';
+    <small>Direct previews can reveal your IP address to other players. The server delivers every stroke if a direct connection is unavailable.</small>`:'';
   modal('Settings',`<div class="settings-form"><h3>Volume <span id="volume-value">${prefs.volume}%</span></h3><input id="pref-volume" type="range" min="0" max="100" value="${prefs.volume}" aria-label="Volume">${directOption}<h3>Hotkeys <button id="reset-keys">Reset</button></h3>${Object.entries(prefs.keys).map(([k,v])=>`<label>${k[0].toUpperCase()+k.slice(1)}<input class="hotkey-input" data-key="${k}" value="${esc(v)}" maxlength="1" aria-label="${k} hotkey"></label>`).join('')}<h3>Miscellaneous</h3><label>Dark theme<input id="pref-dark" type="checkbox" ${prefs.dark?'checked':''}></label><label>Brush Pressure Sensitivity<select id="pref-pressure"><option value="false">Off</option><option value="true" ${prefs.pressure?'selected':''}>On</option></select></label><label>Mobile Chat Input Layout<select id="pref-chat"><option value="bottom">Bottom</option><option value="top" ${prefs.chatPosition==='top'?'selected':''}>Top</option></select></label><label>Mobile Chat Bubbles<select id="pref-bubbles">${['Enabled','Disabled while drawing','Disabled'].map((s,i)=>`<option value="${i}" ${prefs.bubbles===i?'selected':''}>${s}</option>`).join('')}</select></label><label>Mobile Keyboard (Experimental)<select id="pref-keyboard"><option value="false">Disabled</option><option value="true" ${prefs.keyboard?'selected':''}>Enabled</option></select></label><button id="leave-settings">Leave room</button></div>`);
 const direct=$('#pref-direct');
 if(direct)direct.onchange=async()=>{

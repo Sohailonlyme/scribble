@@ -15,6 +15,8 @@ const startTimes=[],continuationTimes=[],uploadBytes=[],viewerBytes=[];
 const p95=values=>Math.round(values.sort((a,b)=>a-b)[Math.floor(values.length*.95)]);
 const emitted=new Map();
 try{
+  // A viewer without WebRTC must receive the entire drawing over the server.
+  await guest.addInitScript(()=>{window.RTCPeerConnection=undefined;});
   for(const page of pages){
     page.on('pageerror',e=>errors.push(e.message));
     await page.routeWebSocket('**/api/live',client=>{
@@ -75,6 +77,7 @@ try{
   await guest.goto(await artist.locator('#input-invite').inputValue());
   await guest.locator('.button-play').click();
   await guest.locator('.room.show').waitFor();
+  assert.ok(await guest.locator('#home-direct').evaluate(el=>el.closest('label').hidden));
   await guest.evaluate(()=>{
     const form=document.querySelector('#game-chat .chat-form');
     for(let i=1;i<=20;i++){
@@ -108,6 +111,7 @@ try{
   await move(.1,.65);await artist.mouse.down();await move(.85,.65,20);await artist.mouse.up();
   await hasPixel(guest,660,390);
   await hasPixel(guest,660,150);
+  assert.equal(await guest.locator('.ink-preview').count(),0);
   assert.ok(connections>=2);assert.equal(binaryFrames>0,!legacy);
   const images=await Promise.all(pages.map(p=>p.locator('canvas').evaluate(c=>c.toDataURL())));
   assert.equal(images[0],images[1]);
